@@ -4,14 +4,14 @@ version = "0.1.0"
 description = ""
 authors = [{name = "Your Name", email = "you@example.com"}]
 readme = "README.md"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.11,<3.13"
 
 dependencies = [
     "pytube>=15.0.0",
     "pywebio>=1.8.2",
     "instaloader>=4.10",
     "pyinstaller>=5.13.2",
-    "yt-dlp>=2026.3.1",
+    "yt-dlp[default]>=2026.11.23",
     "browser-cookie3>=0.19.1",
     "fastapi>=0.115.5",
     "uvicorn>=0.32.1",

@@ -1200,6 +1200,13 @@ $(document).ready(function() {
             syncAddToAlbumBlock();
             loadAlbums();
 
+            // window.confirm bloqueia a thread antes do repaint: sem esta pausa, o
+            // modal de loading (fade do Bootstrap + limpezas de hideLoading em até
+            // 300ms) fica congelado na tela atrás do diálogo.
+            if (folderId) {
+                await new Promise((resolve) => setTimeout(resolve, 350));
+            }
+
             if (folderId && window.confirm('Abrir o álbum na aba Álbuns?')) {
                 openAlbumById(folderId, { autoplay: false });
             }

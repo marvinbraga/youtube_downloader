@@ -45,6 +45,17 @@ $(document).ready(function() {
     /** Album player volume 0–1; mute remembers last non-zero level. */
     let albumVolume = 1;
     let albumVolumeBeforeMute = 1;
+    /**
+     * O player é compartilhado pelas abas Áudio e Álbuns. A origem da fila é
+     * fixada no momento do play para que aleatório/repetir/ordenação não troquem
+     * a fila quando o usuário navega para outro álbum ou outra aba.
+     *   { kind: 'album', album } | { kind: 'audios', tracks }
+     */
+    let playerQueueSource = null;
+    /** Última lista renderizada na aba Áudio (respeita a busca ativa). */
+    let renderedAudios = [];
+    const PLAYER_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+    let playerSpeed = 1;
 
     // Video collection (kind=playlist) state — not Álbuns
     let currentCollection = null;
@@ -341,6 +352,7 @@ $(document).ready(function() {
     function renderAudioList(audios, searchTerm = '') {
         const container = $('#audioList');
         container.empty();
+        renderedAudios = audios || [];
 
         if (audios.length === 0) {
             if (searchTerm) {
@@ -433,36 +445,24 @@ $(document).ready(function() {
         });
     }
 
-    async function playAudio(audio) {
-        if (!authToken) {
-            showToast('Não autenticado', 'error');
+    /**
+     * Toca um áudio no player compartilhado (o mesmo de Álbuns), usando a lista
+     * exibida na aba Áudio como fila. Chamado também por Pastas e Transcrições,
+     * quando o item pode não estar na lista (ainda carregando, ou filtrado):
+     * nesse caso a fila tem só esse item.
+     */
+    function playAudio(audio) {
+        if (!audio || !audio.id) return;
+        const inList = renderedAudios.some(t => t.id === audio.id);
+        playerQueueSource = {
+            kind: 'audios',
+            tracks: inList ? renderedAudios.slice() : [audio],
+        };
+        if (!buildAlbumQueue(audio.id)) {
+            showToast('Áudio ainda não está pronto', 'warning');
             return;
         }
-
-        try {
-            currentAudioId = audio.id;
-            $('#currentAudioTitle').text(audio.title || audio.name);
-            const audioArtist = (audio.artist && String(audio.artist).trim()) || '';
-            if (audioArtist) {
-                $('#currentAudioArtist').text(audioArtist).show();
-            } else {
-                $('#currentAudioArtist').text('').hide();
-            }
-
-            // Update active state in list
-            $('.yd-media-item').removeClass('active');
-            $(`.yd-media-item[data-id="${audio.id}"]`).addClass('active');
-
-            // Load audio
-            const audioPlayer = document.getElementById('audioPlayer');
-            audioPlayer.src = `${API_BASE_URL}/audio/stream/${audio.id}?token=${authToken}`;
-            audioPlayer.load();
-            audioPlayer.play();
-
-        } catch (error) {
-            console.error('Error playing audio:', error);
-            showToast('Erro ao reproduzir áudio', 'error');
-        }
+        playAlbumAtIndex(queueIndex);
     }
 
     // ========================================
@@ -1616,15 +1616,8 @@ $(document).ready(function() {
                 timeout: 30000 // 30 segundos
             });
 
-            // Se o áudio excluído estava tocando, parar o player
-            if (currentAudioId === audioId) {
-                const audioPlayer = document.getElementById('audioPlayer');
-                audioPlayer.pause();
-                audioPlayer.src = '';
-                currentAudioId = null;
-                $('#currentAudioTitle').text('Selecione um áudio para reproduzir');
-                $('#currentAudioArtist').text('').hide();
-            }
+            // Tira o áudio excluído da fila; se era a faixa atual, para o player.
+            removeTrackFromPlayer(audioId);
 
             // Atualiza a lista e depois fecha o loading
             await loadAudioList();
@@ -2949,10 +2942,29 @@ $(document).ready(function() {
      *   keepCurrentPlaying: when enabling shuffle mid-play, put current first
      *   and only shuffle the remaining tracks (Spotify-style).
      */
+    /** Faixas da origem atual da fila, na ordem de exibição. */
+    function queueSourceTracks() {
+        const src = playerQueueSource;
+        if (!src) return [];
+        if (src.kind === 'album') {
+            // Prefere o objeto recarregado do mesmo álbum (artistas/faixas atualizados).
+            const album = (currentAlbum && src.album && currentAlbum.id === src.album.id)
+                ? currentAlbum
+                : src.album;
+            return orderedAlbumTracks((album && album.tracks) || []);
+        }
+        return (src.tracks || []).slice();
+    }
+
     function buildAlbumQueue(startTrackId, opts = {}) {
         const { keepCurrentPlaying = false } = opts;
-        const tracks = orderedAlbumTracks((currentAlbum && currentAlbum.tracks) || []);
-        const ready = tracks.filter(t => t.download_status === 'ready');
+        const tracks = queueSourceTracks();
+        // Na aba Áudio, o item clicado entra mesmo sem status (vindo de Pastas/
+        // Transcrições); em Álbuns, só faixas prontas, como antes.
+        const pinnedId = playerQueueSource && playerQueueSource.kind === 'audios'
+            ? startTrackId
+            : null;
+        const ready = tracks.filter(t => t.download_status === 'ready' || (pinnedId && t.id === pinnedId));
         if (!ready.length) {
             albumQueue = [];
             queueIndex = -1;
@@ -2986,7 +2998,7 @@ $(document).ready(function() {
 
     /** Rebuild queue when shuffle is toggled without restarting the current track. */
     function rebuildAlbumQueueForShuffleToggle() {
-        if (!currentAlbum) return;
+        if (!playerQueueSource) return;
         const currentId = (queueIndex >= 0 && albumQueue[queueIndex])
             ? albumQueue[queueIndex].id
             : null;
@@ -2997,7 +3009,12 @@ $(document).ready(function() {
         buildAlbumQueue(currentId, { keepCurrentPlaying: albumShuffle });
     }
 
+    function useCurrentAlbumAsQueueSource() {
+        playerQueueSource = currentAlbum ? { kind: 'album', album: currentAlbum } : null;
+    }
+
     function playAlbumAll() {
+        useCurrentAlbumAsQueueSource();
         if (!buildAlbumQueue()) {
             showToast('Nenhuma faixa pronta para tocar', 'warning');
             return;
@@ -3005,7 +3022,22 @@ $(document).ready(function() {
         playAlbumAtIndex(queueIndex);
     }
 
+    /** Play sem nada carregado: toca a lista da aba Áudio ou o álbum aberto. */
+    function playFromVisibleContext() {
+        if ($('#audio-pane').hasClass('active')) {
+            const first = renderedAudios.find(t => t.download_status === 'ready');
+            if (!first) {
+                showToast('Nenhum áudio pronto para tocar', 'warning');
+                return;
+            }
+            playAudio(first);
+            return;
+        }
+        playAlbumAll();
+    }
+
     function playAlbumFromTrack(trackId) {
+        useCurrentAlbumAsQueueSource();
         if (!buildAlbumQueue(trackId)) {
             showToast('Faixa ainda não está pronta', 'warning');
             return;
@@ -3023,16 +3055,12 @@ $(document).ready(function() {
             return;
         }
 
-        // Pausa o player da aba Áudios para evitar sobreposição
-        const mainPlayer = document.getElementById('audioPlayer');
-        if (mainPlayer) {
-            mainPlayer.pause();
-        }
-
         audio.src = `${API_BASE_URL}/audio/stream/${track.id}?token=${authToken}`;
         applyAlbumVolume();
         syncAlbumLoopAttribute();
         audio.load();
+        // load() reseta playbackRate para defaultPlaybackRate: reaplicar.
+        applyPlayerSpeed();
         const playPromise = audio.play();
         if (playPromise && typeof playPromise.catch === 'function') {
             playPromise.catch(err => {
@@ -3042,7 +3070,9 @@ $(document).ready(function() {
         }
 
         const artist = resolvePlayingArtist(track);
-        const cover = albumCoverUrl(currentAlbum, albumQueue);
+        const cover = playerQueueSource && playerQueueSource.kind === 'album'
+            ? albumCoverUrl(playerQueueSource.album, albumQueue)
+            : albumCoverUrl(null, [track]);
         $('#albumPlayerTitle').text(track.title || track.name || 'Faixa');
         $('#albumPlayerArtist').text(artist || 'Artista desconhecido');
         setCoverElement($('#albumPlayerCover'), cover);
@@ -3051,10 +3081,88 @@ $(document).ready(function() {
     }
 
     function highlightPlayingTrack(trackId) {
+        currentAudioId = trackId || null;
         $('#albumTrackList .yd-album-track').removeClass('is-playing');
+        $('#audioList .yd-media-item').removeClass('active');
         if (trackId) {
             $(`#albumTrackList .yd-album-track[data-id="${trackId}"]`).addClass('is-playing');
+            $(`#audioList .yd-media-item[data-id="${trackId}"]`).addClass('active');
         }
+    }
+
+    /** Para o player compartilhado e limpa fila, barra e destaques. */
+    function stopPlayer() {
+        const audio = document.getElementById('albumAudioPlayer');
+        if (audio) {
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load();
+        }
+        albumQueue = [];
+        queueIndex = -1;
+        playerQueueSource = null;
+        $('#albumPlayerTitle').text('Nenhuma faixa');
+        $('#albumPlayerArtist').text('—');
+        setCoverElement($('#albumPlayerCover'), null);
+        $('#albumCurrentTime').text(formatAlbumTime(0));
+        $('#albumDuration').text(formatAlbumTime(0));
+        $('#albumSeekBar').val(0);
+        setAlbumPlayIcon(false);
+        highlightPlayingTrack(null);
+    }
+
+    /** Remove uma faixa excluída da fila; se for a atual, para o player. */
+    function removeTrackFromPlayer(trackId) {
+        if (!trackId) return;
+        const current = queueIndex >= 0 ? albumQueue[queueIndex] : null;
+        if (current && current.id === trackId) {
+            stopPlayer();
+            return;
+        }
+        const idx = albumQueue.findIndex(t => t.id === trackId);
+        if (idx >= 0) {
+            albumQueue.splice(idx, 1);
+            if (idx < queueIndex) queueIndex -= 1;
+        }
+        if (playerQueueSource && playerQueueSource.kind === 'audios') {
+            playerQueueSource.tracks = playerQueueSource.tracks.filter(t => t.id !== trackId);
+        }
+    }
+
+    function loadPlayerSpeed() {
+        const v = parseFloat(localStorage.getItem('yd-player-speed'));
+        playerSpeed = PLAYER_SPEEDS.includes(v) ? v : 1;
+        applyPlayerSpeed();
+    }
+
+    function applyPlayerSpeed() {
+        const audio = document.getElementById('albumAudioPlayer');
+        if (audio) {
+            audio.defaultPlaybackRate = playerSpeed;
+            audio.playbackRate = playerSpeed;
+        }
+        const select = document.getElementById('albumSpeedSelect');
+        if (select && parseFloat(select.value) !== playerSpeed) {
+            select.value = String(playerSpeed);
+        }
+        $('#albumSpeedSelect').toggleClass('is-active', playerSpeed !== 1);
+    }
+
+    function setPlayerSpeed(value) {
+        const v = parseFloat(value);
+        playerSpeed = PLAYER_SPEEDS.includes(v) ? v : 1;
+        applyPlayerSpeed();
+        try {
+            localStorage.setItem('yd-player-speed', String(playerSpeed));
+        } catch (e) {
+            /* ignore quota / private mode */
+        }
+    }
+
+    /** A barra só aparece nas abas Áudio e Álbuns; o áudio segue tocando nas demais. */
+    function syncPlayerBarVisibility(targetPane) {
+        const show = targetPane === '#audio-pane' || targetPane === '#albums-pane';
+        $('#albumPlayerBar').prop('hidden', !show);
     }
 
     function setAlbumPlayIcon(playing) {
@@ -3133,8 +3241,8 @@ $(document).ready(function() {
     function toggleAlbumPlayPause() {
         const audio = document.getElementById('albumAudioPlayer');
         if (!audio) return;
-        if (!audio.src || queueIndex < 0) {
-            playAlbumAll();
+        if (!audio.getAttribute('src') || queueIndex < 0) {
+            playFromVisibleContext();
             return;
         }
         if (audio.paused) {
@@ -3146,7 +3254,8 @@ $(document).ready(function() {
 
     function playAlbumNext() {
         if (!albumQueue.length) {
-            if (currentAlbum) buildAlbumQueue();
+            if (!playerQueueSource) useCurrentAlbumAsQueueSource();
+            if (playerQueueSource) buildAlbumQueue();
             if (!albumQueue.length) return;
         }
         if (queueIndex < albumQueue.length - 1) {
@@ -4313,7 +4422,7 @@ $(document).ready(function() {
         const currentId = queueIndex >= 0 && albumQueue[queueIndex]
             ? albumQueue[queueIndex].id
             : null;
-        if (currentId) {
+        if (currentId && playerQueueSource && playerQueueSource.kind === 'album') {
             buildAlbumQueue(currentId, { keepCurrentPlaying: albumShuffle });
         }
         applyAlbumTrackSearch($('#searchAlbumTracksInput').val() || '');
@@ -4490,6 +4599,7 @@ $(document).ready(function() {
     // Tab change events
     $('button[data-bs-toggle="pill"]').on('shown.bs.tab', function(e) {
         const target = $(e.target).attr('data-bs-target');
+        syncPlayerBarVisibility(target);
         // Sair da aba de transcrições para o poller global (Bootstrap pills
         // apenas ocultam o pane; sem isto o timer continuaria disparando).
         if (target !== '#transcription-pane') {
@@ -4575,6 +4685,9 @@ $(document).ready(function() {
         setAlbumVolume(this.value);
     });
     $('#albumMuteBtn').on('click', toggleAlbumMute);
+    $('#albumSpeedSelect').on('change', function() {
+        setPlayerSpeed(this.value);
+    });
 
     const albumAudioEl = document.getElementById('albumAudioPlayer');
     if (albumAudioEl) {
@@ -4585,6 +4698,7 @@ $(document).ready(function() {
         albumAudioEl.addEventListener('ended', onAlbumEnded);
     }
     loadAlbumVolume();
+    loadPlayerSpeed();
 
     // Folder buttons
     $('#createFolderBtn').on('click', openCreateFolderModal);

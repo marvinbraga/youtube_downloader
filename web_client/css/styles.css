@@ -1630,10 +1630,6 @@ audio::-webkit-media-controls-panel {
    Albums / music player
    ======================================== */
 
-#albums-pane {
-    padding-bottom: 6.5rem;
-}
-
 .yd-albums-heading {
     color: var(--yd-text-primary);
     font-weight: 600;
@@ -1974,7 +1970,30 @@ audio::-webkit-media-controls-panel {
     justify-content: flex-end;
     gap: 0.25rem;
     min-width: 0;
-    flex: 0 1 8.5rem;
+    flex: 0 1 13rem;
+}
+
+/* Playback speed (shared Áudio/Álbuns player) */
+.yd-album-speed {
+    flex: 0 0 auto;
+    width: 4.6rem !important; /* override Bootstrap form-select width:100% */
+    padding: 0.15rem 1.6rem 0.15rem 0.5rem;
+    background-position: right 0.4rem center;
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--yd-text-secondary);
+    background-color: transparent;
+    border-color: var(--yd-glass-border);
+    cursor: pointer;
+}
+
+.yd-album-speed.is-active {
+    color: var(--yd-accent-primary);
+    border-color: var(--yd-accent-primary);
+}
+
+.yd-album-speed option {
+    color: initial;
 }
 
 .yd-album-volume {
@@ -2002,7 +2021,7 @@ audio::-webkit-media-controls-panel {
     }
 
     .yd-album-player__volume {
-        flex: 0 0 8.5rem;
+        flex: 0 0 13rem;
     }
 }
 
@@ -2014,12 +2033,12 @@ audio::-webkit-media-controls-panel {
     }
 
     .yd-album-player__controls {
-        flex: 1 1 calc(100% - 9.5rem);
+        flex: 1 1 calc(100% - 14rem);
         min-width: 12rem;
     }
 
     .yd-album-player__volume {
-        flex: 0 0 8rem;
+        flex: 0 0 12.5rem;
         justify-content: flex-end;
     }
 }
@@ -2042,7 +2061,7 @@ audio::-webkit-media-controls-panel {
     .yd-album-player__volume {
         flex: 1 1 100%;
         justify-content: center;
-        max-width: 14rem;
+        max-width: 18rem;
         margin-inline: auto;
     }
 
@@ -2067,18 +2086,7 @@ audio::-webkit-media-controls-panel {
     }
 }
 
-/* Room for taller sticky player on small screens */
-@media (max-width: 991.98px) {
-    #albums-pane {
-        padding-bottom: 9rem;
-    }
-}
-
 @media (max-width: 575.98px) {
-    #albums-pane {
-        padding-bottom: 11rem;
-    }
-
     .yd-album-grid {
         grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
         gap: 0.75rem;

@@ -2360,3 +2360,118 @@ audio::-webkit-media-controls-panel {
     font-variant-numeric: tabular-nums;
     color: var(--yd-text-secondary);
 }
+
+/* ========================================
+   Progresso de vídeo, próximo episódio, continuar assistindo
+   ======================================== */
+.yd-watch-progress {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-shrink: 0;
+    font-size: 0.78rem;
+    color: var(--yd-text-tertiary);
+    font-variant-numeric: tabular-nums;
+}
+
+.yd-watch-progress:empty {
+    display: none;
+}
+
+.yd-watch-progress .bi-check-circle-fill {
+    color: var(--yd-success);
+}
+
+.yd-watch-progress__bar {
+    display: inline-block;
+    width: 3rem;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--yd-border-strong);
+    overflow: hidden;
+}
+
+.yd-watch-progress__bar > span {
+    display: block;
+    height: 100%;
+    background: var(--yd-accent-primary);
+}
+
+.yd-next-episode-notice {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    max-width: 50%;
+    font-size: 0.85rem;
+    color: var(--yd-text-secondary);
+}
+
+.yd-next-episode-notice[hidden],
+#videoEpisodeNav[hidden] {
+    display: none !important;
+}
+
+.yd-continue-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 1rem;
+}
+
+.yd-continue-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    background: var(--yd-bg-surface);
+    border: 1px solid var(--yd-border);
+    border-radius: 0.75rem;
+    padding: 0.85rem;
+    text-align: left;
+    color: inherit;
+    width: 100%;
+    min-height: 44px;
+    cursor: pointer;
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.yd-continue-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--yd-border-strong);
+    box-shadow: var(--yd-shadow-md);
+}
+
+.yd-continue-card:focus-visible {
+    outline: 2px solid var(--yd-accent-primary);
+    outline-offset: 2px;
+}
+
+.yd-continue-card__title {
+    font-weight: 600;
+    color: var(--yd-text-primary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.3;
+}
+
+.yd-continue-card__meta {
+    font-size: 0.8rem;
+    color: var(--yd-text-tertiary);
+}
+
+.yd-continue-card .yd-watch-progress__bar {
+    flex: 1;
+}
+
+.yd-continue-card .yd-watch-progress {
+    width: 100%;
+}
+
+@media (max-width: 575.98px) {
+    .yd-next-episode-notice {
+        max-width: none;
+        flex-basis: 100%;
+        order: 3;
+    }
+}

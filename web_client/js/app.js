@@ -256,25 +256,44 @@ $(document).ready(function() {
     // ========================================
     // Authentication
     // ========================================
+    // O token vale 30 min: renova aos 25, com um único timer e uma única
+    // requisição em voo (várias respostas 401 simultâneas não multiplicam).
+    const TOKEN_REFRESH_MS = 25 * 60 * 1000;
+    let tokenRefreshTimer = null;
+    let tokenRequest = null;
+
+    function requestToken() {
+        if (tokenRequest) return tokenRequest;
+        tokenRequest = (async () => {
+            try {
+                const response = await $.ajax({
+                    url: `${API_BASE_URL}/auth/token`,
+                    method: 'POST',
+                    contentType: 'application/json',
+                    data: JSON.stringify({
+                        client_id: CLIENT_ID,
+                        client_secret: CLIENT_SECRET
+                    })
+                });
+                authToken = response.access_token;
+                updateAuthStatus(true);
+                clearTimeout(tokenRefreshTimer);
+                tokenRefreshTimer = setTimeout(() => {
+                    requestToken().catch(error => console.error('Token refresh error:', error));
+                }, TOKEN_REFRESH_MS);
+                return authToken;
+            } finally {
+                tokenRequest = null;
+            }
+        })();
+        return tokenRequest;
+    }
+
     async function authenticate() {
         try {
             console.log('Authenticating...');
-            const response = await $.ajax({
-                url: `${API_BASE_URL}/auth/token`,
-                method: 'POST',
-                contentType: 'application/json',
-                data: JSON.stringify({
-                    client_id: CLIENT_ID,
-                    client_secret: CLIENT_SECRET
-                })
-            });
-
-            authToken = response.access_token;
-            updateAuthStatus(true);
+            await requestToken();
             console.log('Authentication successful');
-
-            // Refresh token before expiration
-            setTimeout(authenticate, 25 * 60 * 1000);
 
             // Load initial data
             loadAudioList();
@@ -399,7 +418,8 @@ $(document).ready(function() {
             });
         });
         ids.forEach(itemId => {
-            $(`[data-play-count-for="${CSS.escape(String(itemId))}"]`).each(function() {
+            // Filtra pelo tipo: o mesmo youtube_id pode existir como áudio e como vídeo.
+            $(`[data-play-kind="${kind}"][data-play-count-for="${CSS.escape(String(itemId))}"]`).each(function() {
                 $(this).prop('hidden', count <= 0)
                     .attr('title', playCountTitle(kind, count))
                     .find('.yd-play-count__n').text(count);
@@ -416,7 +436,7 @@ $(document).ready(function() {
     function playCountBadge(kind, item, extraClass = '') {
         const count = Number(item && item.play_count) || 0;
         const id = escapeHtml(String((item && item.id) || ''));
-        return `<span class="yd-play-count ${extraClass}" data-play-count-for="${id}" title="${playCountTitle(kind, count)}" ${count > 0 ? '' : 'hidden'}><i class="bi bi-play-circle me-1"></i><span class="yd-play-count__n">${count}</span></span>`;
+        return `<span class="yd-play-count ${extraClass}" data-play-kind="${kind}" data-play-count-for="${id}" title="${playCountTitle(kind, count)}" ${count > 0 ? '' : 'hidden'}><i class="bi bi-play-circle me-1"></i><span class="yd-play-count__n">${count}</span></span>`;
     }
 
     function comparePlayStats(a, b, mode) {
@@ -471,6 +491,208 @@ $(document).ready(function() {
         const list = (items || []).slice();
         if (mode === 'default' || !LIST_SORTS.has(mode)) return list;
         return list.sort((a, b) => compareAlbumTracks(a, b, mode));
+    }
+
+    // ========================================
+    // Progresso de vídeo (retomar de onde parou) e episódios
+    // ========================================
+    // Guardado no localStorage do navegador: { [videoId]: { t, d, done, at } }.
+    const VIDEO_PROGRESS_KEY = 'yd-video-progress';
+    const VIDEO_PROGRESS_MAX_ENTRIES = 300;
+    const VIDEO_PROGRESS_SAVE_EVERY = 5;      // segundos de mídia entre gravações
+    const VIDEO_RESUME_MIN_SECONDS = 10;      // abaixo disso, começa do início
+    const VIDEO_DONE_RATIO = 0.95;            // ≥95% = assistido
+    const VIDEO_DONE_REMAINING_SECONDS = 30;  // ou faltando menos de 30 s
+    const NEXT_EPISODE_DELAY_SECONDS = 5;
+    const CONTINUE_WATCHING_LIMIT = 4;
+
+    let currentVideo = null;
+    let lastProgressSavedAt = 0;
+    let pendingVideoSeek = 0;          // aplicado no próximo loadedmetadata
+    let announceVideoResume = false;
+    let nextEpisodeTimer = null;
+
+    function readVideoProgressMap() {
+        try {
+            const parsed = JSON.parse(localStorage.getItem(VIDEO_PROGRESS_KEY) || '{}');
+            return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    let videoProgress = readVideoProgressMap();
+
+    function getVideoProgress(id) {
+        return (id && videoProgress[id]) || null;
+    }
+
+    function writeVideoProgress(id, entry) {
+        if (!id) return;
+        videoProgress[id] = entry;
+        const ids = Object.keys(videoProgress);
+        if (ids.length > VIDEO_PROGRESS_MAX_ENTRIES) {
+            ids.sort((a, b) => (videoProgress[a].at || 0) - (videoProgress[b].at || 0))
+                .slice(0, ids.length - VIDEO_PROGRESS_MAX_ENTRIES)
+                .forEach((old) => { delete videoProgress[old]; });
+        }
+        try {
+            localStorage.setItem(VIDEO_PROGRESS_KEY, JSON.stringify(videoProgress));
+        } catch (e) {
+            /* storage unavailable */
+        }
+        updateWatchProgressBadges(id);
+    }
+
+    function saveCurrentVideoProgress(media, { ended = false } = {}) {
+        if (!currentVideo || !media) return;
+        // Trocar o src dispara 'pause' (assíncrono) com a mídia nova ainda sem
+        // metadados e em 0 s: gravar aí apagaria o ponto de retomada.
+        if (!ended && (media.readyState < 1 || !(media.currentTime > 0))) return;
+        const t = media.currentTime || 0;
+        const d = Number.isFinite(media.duration) && media.duration > 0
+            ? media.duration
+            : (Number(currentVideo.duration) || 0);
+        const done = ended || (d > 0 && (t / d >= VIDEO_DONE_RATIO || d - t <= VIDEO_DONE_REMAINING_SECONDS));
+        const prev = getVideoProgress(currentVideo.id);
+        // Rever um episódio já assistido não o "desmarca" até passar do início.
+        if (prev && prev.done && !done && t < VIDEO_RESUME_MIN_SECONDS) return;
+        writeVideoProgress(currentVideo.id, {
+            t: done ? 0 : Math.floor(t),
+            d: Math.floor(d),
+            done,
+            at: Date.now(),
+        });
+        lastProgressSavedAt = t;
+    }
+
+    function onVideoProgressTick(media) {
+        if (!currentVideo || media.paused || media.seeking) return;
+        const t = media.currentTime || 0;
+        if (Math.abs(t - lastProgressSavedAt) >= VIDEO_PROGRESS_SAVE_EVERY) {
+            saveCurrentVideoProgress(media);
+        }
+    }
+
+    /** Ponto de retomada, ou 0 quando deve começar do início. */
+    function videoResumePosition(video, duration) {
+        const p = getVideoProgress(video && video.id);
+        if (!p || p.done || !(p.t >= VIDEO_RESUME_MIN_SECONDS)) return 0;
+        const d = Number.isFinite(duration) && duration > 0 ? duration : p.d;
+        if (d && d - p.t <= VIDEO_DONE_REMAINING_SECONDS) return 0;
+        return p.t;
+    }
+
+    function watchProgressHtml(video) {
+        const id = escapeHtml(String((video && video.id) || ''));
+        return `<span class="yd-watch-progress" data-watch-for="${id}">${watchProgressInner(video)}</span>`;
+    }
+
+    function watchProgressInner(video) {
+        const p = getVideoProgress(video && video.id);
+        if (!p) return '';
+        if (p.done) {
+            return '<i class="bi bi-check-circle-fill me-1"></i>Assistido';
+        }
+        if (p.t >= VIDEO_RESUME_MIN_SECONDS && p.d > 0) {
+            const pct = Math.min(99, Math.max(1, Math.round((p.t / p.d) * 100)));
+            return `<span class="yd-watch-progress__bar" aria-hidden="true"><span style="width:${pct}%"></span></span>${pct}%`;
+        }
+        return '';
+    }
+
+    function updateWatchProgressBadges(id) {
+        $(`[data-watch-for="${CSS.escape(String(id))}"]`).html(watchProgressInner({ id }));
+    }
+
+    /** Episódios da coleção aberta que contém o vídeo atual, na ordem exibida. */
+    function currentEpisodeList() {
+        if (!currentVideo || !currentCollection) return [];
+        const list = currentCollection.videos || [];
+        return list.some((v) => v.id === currentVideo.id) ? list : [];
+    }
+
+    function adjacentEpisode(step) {
+        const list = currentEpisodeList();
+        const i = list.findIndex((v) => v.id === currentVideo.id);
+        if (i < 0) return null;
+        const rest = step > 0 ? list.slice(i + 1) : list.slice(0, i).reverse();
+        return rest.find((v) => v.download_status === 'ready') || null;
+    }
+
+    function syncEpisodeNav() {
+        const inCollection = currentEpisodeList().length > 0;
+        $('#videoEpisodeNav').prop('hidden', !inCollection);
+        $('#prevEpisodeBtn').prop('disabled', !adjacentEpisode(-1));
+        $('#nextEpisodeBtn').prop('disabled', !adjacentEpisode(1));
+    }
+
+    function cancelNextEpisode() {
+        if (nextEpisodeTimer) {
+            clearInterval(nextEpisodeTimer);
+            nextEpisodeTimer = null;
+        }
+        $('#nextEpisodeNotice').prop('hidden', true);
+    }
+
+    function scheduleNextEpisode() {
+        cancelNextEpisode();
+        const next = adjacentEpisode(1);
+        if (!next) return;
+        let remaining = NEXT_EPISODE_DELAY_SECONDS;
+        const label = next.title || next.name || 'próximo episódio';
+        const render = () => $('#nextEpisodeText').text(`Próximo em ${remaining}s: ${label}`);
+        render();
+        $('#nextEpisodeNotice').prop('hidden', false);
+        nextEpisodeTimer = setInterval(() => {
+            remaining -= 1;
+            if (remaining <= 0) {
+                cancelNextEpisode();
+                playVideo(next);
+                return;
+            }
+            render();
+        }, 1000);
+    }
+
+    function renderContinueWatching(videos) {
+        const $section = $('#videoContinueSection');
+        const $grid = $('#videoContinueGrid');
+        $grid.empty();
+        const byId = new Map((videos || []).map((v) => [v.id, v]));
+        const items = Object.entries(videoProgress)
+            .filter(([id, p]) => p && !p.done && p.t >= VIDEO_RESUME_MIN_SECONDS && byId.has(id)
+                && byId.get(id).download_status === 'ready')
+            .sort((a, b) => (b[1].at || 0) - (a[1].at || 0))
+            .slice(0, CONTINUE_WATCHING_LIMIT)
+            .map(([id]) => byId.get(id));
+        if (!items.length) {
+            $section.addClass('d-none');
+            return;
+        }
+        $section.removeClass('d-none');
+        items.forEach((video) => {
+            const p = getVideoProgress(video.id);
+            const title = video.title || video.name || '';
+            const where = video.folder_kind === 'playlist' && video.folder_name
+                ? `${escapeHtml(video.folder_name)} · `
+                : '';
+            const card = $(`
+                <button type="button" class="yd-continue-card" title="${escapeHtml(title)}">
+                    <span class="yd-continue-card__title">${escapeHtml(title)}</span>
+                    <span class="yd-continue-card__meta">${where}parou em ${formatDuration(p.t)} de ${formatDuration(p.d)}</span>
+                    ${watchProgressHtml(video)}
+                </button>
+            `);
+            card.on('click', () => {
+                if (video.folder_kind === 'playlist' && video.folder_id) {
+                    openCollectionById(video.folder_id, { mount: 'videos', playVideoId: video.id });
+                } else {
+                    playVideo(video);
+                }
+            });
+            $grid.append(card);
+        });
     }
 
     const MOST_PLAYED_LIMIT = 20;
@@ -595,7 +817,7 @@ $(document).ready(function() {
             ]);
 
             currentAudios = excludeAlbumTracks(response.audio_files || [], albums);
-            renderAudioList(currentAudios);
+            filterList(currentAudios, $('#searchAudioInput').val() || '', renderAudioList);
 
         } catch (error) {
             console.error('Error loading audios:', error);
@@ -839,6 +1061,12 @@ $(document).ready(function() {
             shownAvulsos = avulsos.filter((v) => videoMatchesSearch(v, term));
         }
 
+        if (term) {
+            $('#videoContinueSection').addClass('d-none');
+        } else {
+            renderContinueWatching(videos);
+        }
+
         const $collectionsSection = $('#videoCollectionsSection');
         const $grid = $('#videoCollectionGrid');
         const $avulsosSection = $('#videoAvulsosSection');
@@ -940,6 +1168,7 @@ $(document).ready(function() {
                             <span class="me-3"><i class="bi bi-aspect-ratio me-1"></i>${video.resolution || '-'}</span>
                             <span class="me-3"><i class="bi bi-clock me-1"></i>${formatDuration(video.duration)}</span>
                             ${playCountBadge('video', video)}
+                            ${watchProgressHtml(video)}
                         </div>
                         <div class="yd-media-path text-truncate font-monospace mt-1" title="${escapeHtml(video.path || '')}">
                             <i class="bi bi-folder2-open me-1"></i><span class="yd-media-path__text">${escapeHtml(video.path || '(sem caminho registrado)')}</span>
@@ -990,60 +1219,89 @@ $(document).ready(function() {
         container.append(item);
     }
 
-    async function playVideo(video) {
+    function videoStreamUrl(video) {
+        const id = encodeURIComponent(video.youtube_id || video.id);
+        return `${API_BASE_URL}/video/stream/${id}?token=${encodeURIComponent(authToken)}`;
+    }
+
+    function hideVideoLoading() {
+        $('#videoLoadingOverlay').removeClass('d-flex').addClass('d-none');
+    }
+
+    /**
+     * Toca direto do servidor (HTTP Range): começa em segundos e permite
+     * pular para qualquer ponto sem baixar o arquivo inteiro.
+     */
+    function playVideo(video) {
+        if (!video) return;
         if (!authToken) {
             showToast('Não autenticado', 'error');
             return;
         }
 
-        try {
-            currentVideoId = video.id;
-            $('#currentVideoTitle').text(video.title || video.name);
-
-            // Update active state in list
-            $('.yd-media-item').removeClass('active');
-            $(`.yd-media-item[data-id="${video.id}"]`).addClass('active');
-            $('.yd-collection-episode').removeClass('is-playing');
-            $(`.yd-collection-episode[data-id="${video.id}"]`).addClass('is-playing');
-
-            // Show loading overlay
-            $('#videoLoadingOverlay').removeClass('d-none').addClass('d-flex');
-
-            // Load video stream
-            const videoPlayer = document.getElementById('videoPlayer');
-
-            const response = await fetch(`${API_BASE_URL}/video/stream/${video.youtube_id || video.id}`, {
-                headers: { 'Authorization': `Bearer ${authToken}` }
-            });
-
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}`);
-            }
-
-            const blob = await response.blob();
-            const url = URL.createObjectURL(blob);
-
-            videoPlayer.src = url;
-            videoPlayTracker.start(video.id);
-            videoPlayer.onloadeddata = () => {
-                $('#videoLoadingOverlay').removeClass('d-flex').addClass('d-none');
-            };
-            videoPlayer.onerror = () => {
-                $('#videoLoadingOverlay').removeClass('d-flex').addClass('d-none');
-                showToast('Erro ao carregar vídeo', 'error');
-            };
-            videoPlayer.onended = () => {
-                URL.revokeObjectURL(url);
-            };
-
-            videoPlayer.load();
-            videoPlayer.play();
-
-        } catch (error) {
-            console.error('Error playing video:', error);
-            $('#videoLoadingOverlay').removeClass('d-flex').addClass('d-none');
-            showToast('Erro ao reproduzir vídeo', 'error');
+        const videoPlayer = document.getElementById('videoPlayer');
+        if (currentVideo && currentVideo.id !== video.id) {
+            saveCurrentVideoProgress(videoPlayer);
         }
+        cancelNextEpisode();
+        currentVideoId = video.id;
+        currentVideo = video;
+        $('#currentVideoTitle').text(video.title || video.name);
+
+        $('#videoList .yd-media-item').removeClass('active');
+        $(`#videoList .yd-media-item[data-id="${CSS.escape(String(video.id))}"]`).addClass('active');
+        $('.yd-collection-episode').removeClass('is-playing');
+        $(`.yd-collection-episode[data-id="${CSS.escape(String(video.id))}"]`).addClass('is-playing');
+
+        $('#videoLoadingOverlay').removeClass('d-none').addClass('d-flex');
+
+        pendingVideoSeek = videoResumePosition(video, NaN);
+        announceVideoResume = pendingVideoSeek > 0;
+        lastProgressSavedAt = 0;
+        videoPlayer.src = videoStreamUrl(video);
+        videoPlayTracker.start(video.id);
+        syncEpisodeNav();
+
+        const playPromise = videoPlayer.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch((err) => {
+                // AbortError = outro vídeo foi escolhido antes de começar.
+                if (err && err.name !== 'AbortError') console.warn('Video play error:', err);
+            });
+        }
+    }
+
+    /**
+     * O token na URL do stream vale 30 min. Depois disso, um novo pedido
+     * Range (pular, retomar após pausa longa) recebe 403 e o elemento dá
+     * 'error'. Renova o token, recarrega o src e volta ao mesmo ponto.
+     * Uma tentativa por item a cada minuto; se falhar de novo, desiste.
+     */
+    const STREAM_RECOVERY_WINDOW_MS = 60 * 1000;
+
+    function installStreamRecovery(media, { currentKey, restore, giveUp }) {
+        let last = { key: null, at: 0 };
+        media.addEventListener('error', async () => {
+            const err = media.error;
+            if (!err || err.code === 1 /* MEDIA_ERR_ABORTED */) return;
+            const key = currentKey();
+            if (!key) return;
+            const now = Date.now();
+            if (last.key === key && now - last.at < STREAM_RECOVERY_WINDOW_MS) {
+                giveUp();
+                return;
+            }
+            last = { key, at: now };
+            const resumeAt = media.currentTime || 0;
+            try {
+                await requestToken();
+            } catch (e) {
+                giveUp();
+                return;
+            }
+            if (currentKey() !== key) return;  // trocou de item enquanto isso
+            restore(resumeAt);
+        });
     }
 
     function switchToVideosTab() {
@@ -1193,6 +1451,7 @@ $(document).ready(function() {
     }
 
     function renderCollectionChrome($container, collection, opts = {}) {
+        syncEpisodeNav();
         const { context = 'videos', error = false, onRetry = null } = opts;
         const fromFolders = context === 'folders';
         $container.empty();
@@ -1277,6 +1536,7 @@ $(document).ready(function() {
                         <div class="yd-collection-episode__meta">
                             <span class="yd-collection-episode__title" title="${escapeHtml(episodeTitle)}">${escapeHtml(episodeTitle)}</span>
                         </div>
+                        ${watchProgressHtml(video)}
                         ${playCountBadge('video', video, 'yd-collection-episode__plays')}
                         <span class="yd-collection-episode__duration">${formatDuration(video.duration)}</span>
                         ${statusBadge}
@@ -1932,9 +2192,15 @@ $(document).ready(function() {
             // Se o vídeo excluído estava tocando, parar o player
             if (currentVideoId === videoId) {
                 const videoPlayer = document.getElementById('videoPlayer');
-                videoPlayer.pause();
-                videoPlayer.src = '';
+                // Limpar o estado antes: sem item atual, a recuperação de
+                // stream não tenta recarregar o vídeo excluído.
+                currentVideo = null;
                 currentVideoId = null;
+                cancelNextEpisode();
+                videoPlayer.pause();
+                videoPlayer.removeAttribute('src');
+                videoPlayer.load();
+                syncEpisodeNav();
                 $('#currentVideoTitle').text('Selecione um vídeo para reproduzir');
             }
 
@@ -3316,6 +3582,10 @@ $(document).ready(function() {
         playAlbumAtIndex(queueIndex);
     }
 
+    function audioStreamUrl(track) {
+        return `${API_BASE_URL}/audio/stream/${encodeURIComponent(track.id)}?token=${encodeURIComponent(authToken)}`;
+    }
+
     function playAlbumAtIndex(index) {
         if (index < 0 || index >= albumQueue.length) return;
         queueIndex = index;
@@ -3326,7 +3596,7 @@ $(document).ready(function() {
             return;
         }
 
-        audio.src = `${API_BASE_URL}/audio/stream/${track.id}?token=${authToken}`;
+        audio.src = audioStreamUrl(track);
         audioPlayTracker.start(track.id);
         applyAlbumVolume();
         syncAlbumLoopAttribute();
@@ -3350,6 +3620,7 @@ $(document).ready(function() {
         setCoverElement($('#albumPlayerCover'), cover);
         setAlbumPlayIcon(true);
         highlightPlayingTrack(track.id);
+        syncPlayerBarVisibility();
     }
 
     function highlightPlayingTrack(trackId) {
@@ -3381,6 +3652,7 @@ $(document).ready(function() {
         $('#albumSeekBar').val(0);
         setAlbumPlayIcon(false);
         highlightPlayingTrack(null);
+        syncPlayerBarVisibility();
     }
 
     /** Remove uma faixa excluída da fila; se for a atual, para o player. */
@@ -3432,8 +3704,14 @@ $(document).ready(function() {
     }
 
     /** A barra só aparece nas abas Áudio e Álbuns; o áudio segue tocando nas demais. */
+    /**
+     * A barra fica sempre em Áudio e Álbuns; nas outras abas, só enquanto
+     * houver faixa carregada, para pausar/trocar sem voltar à aba Áudio.
+     */
     function syncPlayerBarVisibility(targetPane) {
-        const show = targetPane === '#audio-pane' || targetPane === '#albums-pane';
+        const pane = targetPane || `#${$('#mainTabContent > .tab-pane.active').attr('id') || ''}`;
+        const hasTrack = queueIndex >= 0 && !!albumQueue[queueIndex];
+        const show = pane === '#audio-pane' || pane === '#albums-pane' || hasTrack;
         $('#albumPlayerBar').prop('hidden', !show);
     }
 
@@ -4889,7 +5167,7 @@ $(document).ready(function() {
     });
 
     // Tab change events
-    $('button[data-bs-toggle="pill"]').on('shown.bs.tab', function(e) {
+    $('#mainTabs button[data-bs-toggle="pill"]').on('shown.bs.tab', function(e) {
         const target = $(e.target).attr('data-bs-target');
         syncPlayerBarVisibility(target);
         // Sair da aba de transcrições para o poller global (Bootstrap pills
@@ -4988,10 +5266,87 @@ $(document).ready(function() {
         albumAudioEl.addEventListener('play', () => setAlbumPlayIcon(true));
         albumAudioEl.addEventListener('pause', () => setAlbumPlayIcon(false));
         albumAudioEl.addEventListener('ended', onAlbumEnded);
+        installStreamRecovery(albumAudioEl, {
+            currentKey: () => (queueIndex >= 0 && albumQueue[queueIndex] ? albumQueue[queueIndex].id : null),
+            restore: (resumeAt) => {
+                const track = albumQueue[queueIndex];
+                albumAudioEl.src = audioStreamUrl(track);
+                applyPlayerSpeed();
+                if (resumeAt > 0) {
+                    albumAudioEl.addEventListener('loadedmetadata', () => {
+                        albumAudioEl.currentTime = resumeAt;
+                    }, { once: true });
+                }
+                albumAudioEl.play().catch(() => {});
+            },
+            giveUp: () => showToast('Erro ao carregar faixa', 'error'),
+        });
     }
     const videoPlayerEl = document.getElementById('videoPlayer');
     if (videoPlayerEl) {
         videoPlayerEl.addEventListener('timeupdate', () => videoPlayTracker.tick(videoPlayerEl));
+    }
+    if (videoPlayerEl) {
+        videoPlayerEl.addEventListener('loadedmetadata', () => {
+            const seekTo = pendingVideoSeek;
+            pendingVideoSeek = 0;
+            if (seekTo > 0 && Number.isFinite(videoPlayerEl.duration) && seekTo < videoPlayerEl.duration) {
+                videoPlayerEl.currentTime = seekTo;
+                lastProgressSavedAt = seekTo;
+                if (announceVideoResume) {
+                    showToast(`Retomando de ${formatDuration(seekTo)}`, 'info');
+                }
+            }
+            announceVideoResume = false;
+        });
+        videoPlayerEl.addEventListener('loadeddata', hideVideoLoading);
+        videoPlayerEl.addEventListener('ended', () => {
+            saveCurrentVideoProgress(videoPlayerEl, { ended: true });
+            scheduleNextEpisode();
+        });
+        installStreamRecovery(videoPlayerEl, {
+            currentKey: () => (currentVideo ? currentVideo.id : null),
+            restore: (resumeAt) => {
+                if (resumeAt > 0) pendingVideoSeek = resumeAt;
+                announceVideoResume = false;
+                videoPlayerEl.src = videoStreamUrl(currentVideo);
+                videoPlayerEl.play().catch(() => {});
+            },
+            giveUp: () => {
+                hideVideoLoading();
+                showToast('Erro ao carregar vídeo', 'error');
+            },
+        });
+        videoPlayerEl.addEventListener('timeupdate', () => onVideoProgressTick(videoPlayerEl));
+        videoPlayerEl.addEventListener('pause', () => {
+            if (!videoPlayerEl.ended) saveCurrentVideoProgress(videoPlayerEl);
+        });
+        videoPlayerEl.addEventListener('play', cancelNextEpisode);
+    }
+    // Fechar/recarregar a página no meio da aula não perde a posição.
+    window.addEventListener('pagehide', () => {
+        if (videoPlayerEl && currentVideo && !videoPlayerEl.ended) {
+            saveCurrentVideoProgress(videoPlayerEl);
+        }
+    });
+    $('#nextEpisodeCancelBtn').on('click', cancelNextEpisode);
+    $('#prevEpisodeBtn').on('click', () => {
+        const prev = adjacentEpisode(-1);
+        if (prev) playVideo(prev);
+    });
+    $('#nextEpisodeBtn').on('click', () => {
+        const next = adjacentEpisode(1);
+        if (next) playVideo(next);
+    });
+
+    // Um player por vez: dar play em um pausa o outro.
+    if (videoPlayerEl && albumAudioEl) {
+        videoPlayerEl.addEventListener('play', () => {
+            if (!albumAudioEl.paused) albumAudioEl.pause();
+        });
+        albumAudioEl.addEventListener('play', () => {
+            if (!videoPlayerEl.paused) videoPlayerEl.pause();
+        });
     }
     loadAlbumVolume();
     loadPlayerSpeed();

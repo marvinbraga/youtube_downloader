@@ -274,9 +274,21 @@
                             Seu navegador não suporta o elemento de vídeo.
                         </video>
                     </div>
-                    <div class="card-footer d-flex align-items-center gap-2">
+                    <div class="card-footer d-flex flex-wrap align-items-center gap-2">
                         <i class="bi bi-camera-video text-danger"></i>
-                        <span class="text-truncate" id="currentVideoTitle">Selecione um vídeo para reproduzir</span>
+                        <span class="text-truncate flex-grow-1" id="currentVideoTitle">Selecione um vídeo para reproduzir</span>
+                        <div class="yd-next-episode-notice" id="nextEpisodeNotice" hidden>
+                            <span class="text-truncate" id="nextEpisodeText"></span>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="nextEpisodeCancelBtn">Cancelar</button>
+                        </div>
+                        <div class="btn-group btn-group-sm flex-shrink-0" id="videoEpisodeNav" hidden>
+                            <button type="button" class="btn btn-outline-secondary" id="prevEpisodeBtn" title="Episódio anterior" aria-label="Episódio anterior">
+                                <i class="bi bi-skip-start-fill"></i>
+                            </button>
+                            <button type="button" class="btn btn-outline-secondary" id="nextEpisodeBtn" title="Próximo episódio" aria-label="Próximo episódio">
+                                <i class="bi bi-skip-end-fill"></i>
+                            </button>
+                        </div>
                     </div>
                 </div>
 
@@ -307,6 +319,11 @@
                         <button class="btn btn-outline-secondary" id="refreshVideoBtn" title="Atualizar lista">
                             <i class="bi bi-arrow-clockwise"></i>
                         </button>
+                    </div>
+
+                    <div id="videoContinueSection" class="d-none mb-4">
+                        <h5 class="mb-3">Continuar assistindo</h5>
+                        <div class="yd-continue-grid" id="videoContinueGrid"></div>
                     </div>
 
                     <div id="videoCollectionsSection" class="d-none mb-4">

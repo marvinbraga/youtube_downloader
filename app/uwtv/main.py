@@ -112,6 +112,7 @@ async def lifespan(app: FastAPI):
     download_queue.on_download_progress = on_download_progress_callback
     download_queue.on_download_completed = on_download_completed_callback
     download_queue.on_download_failed = on_download_failed_callback
+    download_queue.on_download_retry = on_download_retry_callback
     download_queue.on_download_cancelled = on_download_cancelled_callback
 
     # Validate cookie configuration at startup
@@ -698,7 +699,18 @@ async def on_download_completed_callback(task: DownloadTask):
 
 
 async def on_download_failed_callback(task: DownloadTask, error: str):
+    # Só falhas definitivas chegam aqui (retries pendentes usam o callback abaixo).
     await sse_manager.download_error(task.audio_id, error)
+
+
+async def on_download_retry_callback(task: DownloadTask, error: str):
+    # Retry pendente não é erro final: notifica como progresso.
+    await sse_manager.download_progress(
+        task.audio_id,
+        0,
+        f"Falha temporária, nova tentativa {task.retry_count}/{task.max_retries} "
+        f"agendada: {error[:200]}",
+    )
 
 
 async def on_download_cancelled_callback(task: DownloadTask):

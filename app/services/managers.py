@@ -382,9 +382,16 @@ class AudioDownloadManager:
             raise
 
     async def download_audio_with_status_async(
-        self, audio_id: str, url: str, sse_manager=None
+        self, audio_id: str, url: str, sse_manager=None, persist_failure: bool = True
     ) -> str:
-        """Baixa o áudio e atualiza o status."""
+        """Baixa o áudio e atualiza o status.
+
+        ``persist_failure=False`` delega ao chamador (a fila de downloads) a
+        decisão sobre a falha: o método apenas re-levanta a exceção, sem gravar
+        ``download_status='error'`` nem emitir ``download_error`` via SSE. Assim
+        um retry pendente nunca aparece como erro final (o cleanup de álbum
+        apaga faixas em 'error').
+        """
         try:
             logger.info(f"Iniciando download real do áudio {audio_id}: {url}")
 
@@ -435,14 +442,15 @@ class AudioDownloadManager:
                 error_str = str(download_error)
                 logger.error(f"Erro durante download: {error_str}")
 
-                async with get_db_context() as session:
-                    repo = AudioRepository(session)
-                    await repo.update_download_status(
-                        audio_id, status="error", error=error_str[:500]
-                    )
+                if persist_failure:
+                    async with get_db_context() as session:
+                        repo = AudioRepository(session)
+                        await repo.update_download_status(
+                            audio_id, status="error", error=error_str[:500]
+                        )
 
-                if sse_manager:
-                    await sse_manager.download_error(audio_id, f"Erro: {error_str}")
+                    if sse_manager:
+                        await sse_manager.download_error(audio_id, f"Erro: {error_str}")
 
                 raise
 
@@ -493,6 +501,9 @@ class AudioDownloadManager:
 
         except Exception as e:
             logger.exception(f"Erro no download de áudio: {str(e)}")
+
+            if not persist_failure:
+                raise
 
             if sse_manager:
                 await sse_manager.download_error(audio_id, str(e))

@@ -41,14 +41,21 @@ class DownloadTask:
     progress: int = 0
 
     def can_retry(self) -> bool:
-        """Verifica se pode tentar novamente"""
-        return (
-            self.status == DownloadStatus.FAILED and self.retry_count < self.max_retries
-        )
+        """Ainda há tentativas disponíveis para esta task?
+
+        Independe do status: é consultado no ``except`` do download, quando a
+        task ainda está ``DOWNLOADING``.
+        """
+        return self.retry_count < self.max_retries
 
     def should_retry_now(self) -> bool:
-        """Verifica se deve tentar novamente agora"""
-        if not self.can_retry():
+        """Retry agendado cujo backoff já expirou?
+
+        Depende só do agendamento: ``schedule_retry`` já consumiu a tentativa
+        (``retry_count`` incrementado), então o último retry agendado tem
+        ``retry_count == max_retries`` e ainda precisa voltar para a fila.
+        """
+        if self.status != DownloadStatus.RETRYING:
             return False
         if not self.next_retry_at:
             return True
@@ -80,7 +87,10 @@ class DownloadQueue:
         self.on_download_started: Optional[Callable[[DownloadTask], None]] = None
         self.on_download_progress: Optional[Callable[[DownloadTask, int], None]] = None
         self.on_download_completed: Optional[Callable[[DownloadTask], None]] = None
+        # Chamado apenas em falha DEFINITIVA (sem mais retries).
         self.on_download_failed: Optional[Callable[[DownloadTask, str], None]] = None
+        # Chamado quando uma falha agenda novo retry (não é falha final).
+        self.on_download_retry: Optional[Callable[[DownloadTask, str], None]] = None
         self.on_download_cancelled: Optional[Callable[[DownloadTask], None]] = None
 
         logger.info(
@@ -121,7 +131,8 @@ class DownloadQueue:
                     await active_task
                 except asyncio.CancelledError:
                     pass
-                del self.active_downloads[task_id]
+                # O ``finally`` de _execute_download já removeu a entrada.
+                self.active_downloads.pop(task_id, None)
 
             task.status = DownloadStatus.CANCELLED
             task.completed_at = datetime.now()
@@ -199,7 +210,8 @@ class DownloadQueue:
                 pass
 
         # Cancelar todos os downloads ativos
-        for task_id, active_task in self.active_downloads.items():
+        # Copia: o ``finally`` de _execute_download remove entradas do dict.
+        for active_task in list(self.active_downloads.values()):
             active_task.cancel()
             try:
                 await active_task
@@ -289,8 +301,14 @@ class DownloadQueue:
                     await self.on_download_progress(task, progress)
 
             # Executar download
+            # persist_failure=False: a fila decide se a falha é final (grava
+            # 'error' no banco) ou se haverá retry (o registro continua
+            # 'downloading', para o cleanup de álbum não apagar a faixa).
             await audio_manager.download_audio_with_status_async(
-                task.audio_id, task.url, sse_manager=sse_manager
+                task.audio_id,
+                task.url,
+                sse_manager=sse_manager,
+                persist_failure=False,
             )
 
             # Sucesso
@@ -312,36 +330,63 @@ class DownloadQueue:
         except ValueError as config_err:
             # Configuration errors are permanent — do not retry
             logger.error(f"Configuration error (will not retry): {config_err}")
-            task.status = DownloadStatus.FAILED
-            task.error_message = str(config_err)
-            task.completed_at = datetime.now()
-            if self.on_download_failed:
-                await self.on_download_failed(task, str(config_err))
+            await self._fail_permanently(task, str(config_err))
 
         except Exception as e:
             error_msg = str(e)
             task.error_message = error_msg
 
-            # Tentar retry se possível
             if task.can_retry():
                 task.schedule_retry()
                 logger.warning(
-                    f"Download falhou, agendando retry: {task.audio_id} - {error_msg}"
+                    f"Download falhou, agendando retry {task.retry_count}/"
+                    f"{task.max_retries}: {task.audio_id} - {error_msg}"
                 )
+                await self._mark_pending_retry(task)
+                if self.on_download_retry:
+                    await self.on_download_retry(task, error_msg)
             else:
-                task.status = DownloadStatus.FAILED
-                task.completed_at = datetime.now()
                 logger.error(
                     f"Download falhou definitivamente: {task.audio_id} - {error_msg}"
                 )
-
-            if self.on_download_failed:
-                await self.on_download_failed(task, error_msg)
+                await self._fail_permanently(task, error_msg)
 
         finally:
             # Remover da lista de downloads ativos
-            if task.id in self.active_downloads:
-                del self.active_downloads[task.id]
+            self.active_downloads.pop(task.id, None)
+
+    async def _fail_permanently(self, task: DownloadTask, error_msg: str) -> None:
+        """Falha final: marca a task e persiste ``download_status='error'``."""
+        task.status = DownloadStatus.FAILED
+        task.error_message = error_msg
+        task.completed_at = datetime.now()
+        await self._persist_audio_status(task.audio_id, "error", error=error_msg[:500])
+        if self.on_download_failed:
+            await self.on_download_failed(task, error_msg)
+
+    async def _mark_pending_retry(self, task: DownloadTask) -> None:
+        """Retry pendente: o registro continua ``downloading`` (não é erro final)."""
+        await self._persist_audio_status(task.audio_id, "downloading", progress=0)
+
+    @staticmethod
+    async def _persist_audio_status(
+        audio_id: str,
+        status: str,
+        progress: Optional[int] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        from app.db.database import get_db_context
+        from app.db.repositories import AudioRepository
+
+        try:
+            async with get_db_context() as session:
+                await AudioRepository(session).update_download_status(
+                    audio_id, status, progress=progress, error=error
+                )
+        except Exception as db_err:  # noqa: BLE001 — never break the queue loop
+            logger.error(
+                f"Falha ao persistir status '{status}' do áudio {audio_id}: {db_err}"
+            )
 
     async def cleanup_old_tasks(self, max_age_hours: int = 24):
         """Remove tasks antigas para evitar acúmulo de memória"""

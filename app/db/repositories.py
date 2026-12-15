@@ -1,12 +1,127 @@
 # app/db/repositories.py
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Union
 
-from sqlalchemy import select, update, delete, func
+from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.sql.elements import ColumnElement
 
-from app.db.models import Audio, Video, Folder
+from app.db.models import (
+    Audio,
+    Category,
+    Folder,
+    MediaCategory,
+    StudyTrail,
+    StudyTrailItem,
+    Video,
+)
+
+MediaRef = tuple[str, str]  # (media_type, media_id)
+MediaRow = Union[Audio, Video]
+
+
+def media_exists_clause(media_type_col, media_id_col) -> ColumnElement[bool]:
+    """SQL predicate: the ``(media_type, media_id)`` pair points at a live row."""
+    return or_(
+        and_(
+            media_type_col == "audio",
+            exists().where(Audio.id == media_id_col),
+        ),
+        and_(
+            media_type_col == "video",
+            exists().where(Video.id == media_id_col),
+        ),
+    )
+
+
+async def renumber_trail_items(
+    session: AsyncSession, trail_id: str
+) -> List[StudyTrailItem]:
+    """Rewrite positions of a trail's items as 0..n-1 keeping their order."""
+    await session.flush()
+    result = await session.execute(
+        select(StudyTrailItem)
+        .where(StudyTrailItem.trail_id == trail_id)
+        .order_by(StudyTrailItem.position.asc(), StudyTrailItem.created_date.asc())
+    )
+    items = list(result.scalars().all())
+    for index, item in enumerate(items):
+        if item.position != index:
+            item.position = index
+    await session.flush()
+    return items
+
+
+async def delete_media_links(
+    session: AsyncSession, media_type: str, media_id: str
+) -> None:
+    """Remove category assignments and study-trail items of one media.
+
+    SQLite runs without ``PRAGMA foreign_keys`` and the association rows are
+    keyed by ``(media_type, media_id)`` without a real FK, so every code path
+    that deletes an Audio/Video row must call this in the same session.
+    """
+    await session.execute(
+        delete(MediaCategory).where(
+            MediaCategory.media_type == media_type,
+            MediaCategory.media_id == media_id,
+        )
+    )
+    item_filter = (
+        StudyTrailItem.media_type == media_type,
+        StudyTrailItem.media_id == media_id,
+    )
+    trail_ids = (
+        (
+            await session.execute(
+                select(StudyTrailItem.trail_id).where(*item_filter).distinct()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not trail_ids:
+        return
+    await session.execute(delete(StudyTrailItem).where(*item_filter))
+    now = datetime.now()
+    for trail_id in trail_ids:
+        await renumber_trail_items(session, trail_id)
+        trail = await session.get(StudyTrail, trail_id)
+        if trail is not None:
+            trail.modified_date = now
+    await session.flush()
+
+
+async def media_exists(session: AsyncSession, media_type: str, media_id: str) -> bool:
+    """True when the media row exists (lookup by primary key only)."""
+    model = Audio if media_type == "audio" else Video
+    result = await session.execute(select(model.id).where(model.id == media_id))
+    return result.scalar_one_or_none() is not None
+
+
+async def load_media(
+    session: AsyncSession, refs: Iterable[MediaRef]
+) -> dict[MediaRef, MediaRow]:
+    """Bulk-load audios/videos by primary key (videos with their folder)."""
+    refs = list(refs)
+    audio_ids = {media_id for media_type, media_id in refs if media_type == "audio"}
+    video_ids = {media_id for media_type, media_id in refs if media_type == "video"}
+    loaded: dict[MediaRef, MediaRow] = {}
+    if audio_ids:
+        result = await session.execute(select(Audio).where(Audio.id.in_(audio_ids)))
+        for audio in result.scalars().all():
+            loaded[("audio", audio.id)] = audio
+    if video_ids:
+        result = await session.execute(
+            select(Video)
+            .options(selectinload(Video.folder))
+            .where(Video.id.in_(video_ids))
+        )
+        for video in result.scalars().all():
+            loaded[("video", video.id)] = video
+    return loaded
 
 
 class AudioRepository:
@@ -84,7 +199,8 @@ class AudioRepository:
         return await self.get_by_id(audio_id)
 
     async def delete(self, audio_id: str) -> bool:
-        """Remove um áudio"""
+        """Remove um áudio (e suas categorias e itens de trilha)"""
+        await delete_media_links(self.session, "audio", audio_id)
         result = await self.session.execute(delete(Audio).where(Audio.id == audio_id))
         return result.rowcount > 0
 
@@ -271,7 +387,8 @@ class VideoRepository:
         return await self.get_by_id(video_id)
 
     async def delete(self, video_id: str) -> bool:
-        """Remove um vídeo"""
+        """Remove um vídeo (e suas categorias e itens de trilha)"""
+        await delete_media_links(self.session, "video", video_id)
         result = await self.session.execute(delete(Video).where(Video.id == video_id))
         return result.rowcount > 0
 
@@ -513,3 +630,318 @@ class FolderRepository:
             )
         )
         return result.scalar() or 0
+
+
+class CategoryRepository:
+    """Categories and their (media_type, media_id) assignments."""
+
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def get_by_id(self, category_id: str) -> Optional[Category]:
+        return await self.session.get(Category, category_id)
+
+    async def get_all(self) -> List[Category]:
+        """All categories ordered by name (case-insensitive, Unicode-aware)."""
+        result = await self.session.execute(select(Category))
+        return sorted(result.scalars().all(), key=lambda c: (c.name.casefold(), c.id))
+
+    async def find_by_name(
+        self, name: str, exclude_id: Optional[str] = None
+    ) -> Optional[Category]:
+        """Case-insensitive lookup done in Python (SQLite lower() is ASCII-only)."""
+        wanted = name.strip().casefold()
+        for category in await self.get_all():
+            if category.id != exclude_id and category.name.strip().casefold() == wanted:
+                return category
+        return None
+
+    async def create(self, name: str, color: Optional[str]) -> Category:
+        category = Category(name=name, color=color)
+        self.session.add(category)
+        await self.session.flush()
+        return category
+
+    async def delete(self, category_id: str) -> bool:
+        await self.session.execute(
+            delete(MediaCategory).where(MediaCategory.category_id == category_id)
+        )
+        result = await self.session.execute(
+            delete(Category).where(Category.id == category_id)
+        )
+        await self.session.flush()
+        return result.rowcount > 0
+
+    async def existing_ids(self, category_ids: Iterable[str]) -> set[str]:
+        ids = set(category_ids)
+        if not ids:
+            return set()
+        result = await self.session.execute(
+            select(Category.id).where(Category.id.in_(ids))
+        )
+        return set(result.scalars().all())
+
+    async def media_counts(self) -> dict[str, dict[str, int]]:
+        """``{category_id: {"audio": n, "video": n}}`` over live media only."""
+        result = await self.session.execute(
+            select(
+                MediaCategory.category_id,
+                MediaCategory.media_type,
+                func.count(),
+            )
+            .where(
+                media_exists_clause(MediaCategory.media_type, MediaCategory.media_id)
+            )
+            .group_by(MediaCategory.category_id, MediaCategory.media_type)
+        )
+        counts: dict[str, dict[str, int]] = {}
+        for category_id, media_type, count in result.all():
+            counts.setdefault(category_id, {"audio": 0, "video": 0})[media_type] = count
+        return counts
+
+    async def assignments(self) -> List[tuple[str, str, str]]:
+        """``(media_type, media_id, category_id)`` rows of live media."""
+        result = await self.session.execute(
+            select(
+                MediaCategory.media_type,
+                MediaCategory.media_id,
+                MediaCategory.category_id,
+            )
+            .join(Category, Category.id == MediaCategory.category_id)
+            .where(
+                media_exists_clause(MediaCategory.media_type, MediaCategory.media_id)
+            )
+            .order_by(MediaCategory.created_date.asc(), Category.name.asc())
+        )
+        return [tuple(row) for row in result.all()]
+
+    async def get_media_category_ids(self, media_type: str, media_id: str) -> List[str]:
+        result = await self.session.execute(
+            select(MediaCategory.category_id)
+            .where(
+                MediaCategory.media_type == media_type,
+                MediaCategory.media_id == media_id,
+            )
+            .order_by(MediaCategory.created_date.asc())
+        )
+        return list(result.scalars().all())
+
+    async def replace_media_categories(
+        self, media_type: str, media_id: str, category_ids: List[str]
+    ) -> None:
+        """Replace the full category set of one media (keeps unchanged rows)."""
+        current = set(await self.get_media_category_ids(media_type, media_id))
+        wanted = set(category_ids)
+        removed = current - wanted
+        if removed:
+            await self.session.execute(
+                delete(MediaCategory).where(
+                    MediaCategory.media_type == media_type,
+                    MediaCategory.media_id == media_id,
+                    MediaCategory.category_id.in_(removed),
+                )
+            )
+        now = datetime.now()
+        for category_id in category_ids:
+            if category_id not in current:
+                self.session.add(
+                    MediaCategory(
+                        category_id=category_id,
+                        media_type=media_type,
+                        media_id=media_id,
+                        created_date=now,
+                    )
+                )
+        await self.session.flush()
+
+    async def folder_counts(self) -> List[tuple[str, str, int]]:
+        """``(folder_id, category_id, count)`` over media directly in each folder."""
+        rows: List[tuple[str, str, int]] = []
+        for media_type, model in (("audio", Audio), ("video", Video)):
+            result = await self.session.execute(
+                select(model.folder_id, MediaCategory.category_id, func.count())
+                .join(
+                    MediaCategory,
+                    and_(
+                        MediaCategory.media_type == media_type,
+                        MediaCategory.media_id == model.id,
+                    ),
+                )
+                .join(Folder, Folder.id == model.folder_id)
+                .group_by(model.folder_id, MediaCategory.category_id)
+            )
+            rows.extend(tuple(row) for row in result.all())
+        return rows
+
+
+class StudyTrailRepository:
+    """Study trails ("trilhas") and their ordered items."""
+
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def get_by_id(self, trail_id: str) -> Optional[StudyTrail]:
+        return await self.session.get(StudyTrail, trail_id)
+
+    async def get_all(self) -> List[StudyTrail]:
+        result = await self.session.execute(
+            select(StudyTrail).order_by(
+                StudyTrail.modified_date.desc(), StudyTrail.created_date.desc()
+            )
+        )
+        return list(result.scalars().all())
+
+    async def create(
+        self, name: str, description: Optional[str], color: Optional[str]
+    ) -> StudyTrail:
+        now = datetime.now()
+        trail = StudyTrail(
+            name=name,
+            description=description,
+            color=color,
+            created_date=now,
+            modified_date=now,
+        )
+        self.session.add(trail)
+        await self.session.flush()
+        return trail
+
+    async def delete(self, trail_id: str) -> bool:
+        await self.session.execute(
+            delete(StudyTrailItem).where(StudyTrailItem.trail_id == trail_id)
+        )
+        result = await self.session.execute(
+            delete(StudyTrail).where(StudyTrail.id == trail_id)
+        )
+        await self.session.flush()
+        return result.rowcount > 0
+
+    async def get_items(self, trail_id: str) -> List[StudyTrailItem]:
+        result = await self.session.execute(
+            select(StudyTrailItem)
+            .where(StudyTrailItem.trail_id == trail_id)
+            .order_by(StudyTrailItem.position.asc(), StudyTrailItem.created_date.asc())
+        )
+        return list(result.scalars().all())
+
+    async def get_item(self, trail_id: str, item_id: str) -> Optional[StudyTrailItem]:
+        result = await self.session.execute(
+            select(StudyTrailItem).where(
+                StudyTrailItem.id == item_id, StudyTrailItem.trail_id == trail_id
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def find_item(
+        self, trail_id: str, media_type: str, media_id: str, mode: str
+    ) -> Optional[StudyTrailItem]:
+        result = await self.session.execute(
+            select(StudyTrailItem).where(
+                StudyTrailItem.trail_id == trail_id,
+                StudyTrailItem.media_type == media_type,
+                StudyTrailItem.media_id == media_id,
+                StudyTrailItem.mode == mode,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def add_item(
+        self,
+        trail_id: str,
+        media_type: str,
+        media_id: str,
+        mode: str,
+        note: Optional[str],
+    ) -> StudyTrailItem:
+        """Append an item at the end of the trail (position = max + 1)."""
+        await self.session.flush()
+        max_position = (
+            await self.session.execute(
+                select(func.max(StudyTrailItem.position)).where(
+                    StudyTrailItem.trail_id == trail_id
+                )
+            )
+        ).scalar()
+        item = StudyTrailItem(
+            trail_id=trail_id,
+            media_type=media_type,
+            media_id=media_id,
+            mode=mode,
+            note=note,
+            position=0 if max_position is None else max_position + 1,
+            created_date=datetime.now(),
+        )
+        self.session.add(item)
+        await self.session.flush()
+        return item
+
+    async def delete_item(self, item: StudyTrailItem) -> None:
+        trail_id = item.trail_id
+        await self.session.delete(item)
+        await self.session.flush()
+        await renumber_trail_items(self.session, trail_id)
+
+    async def item_stats(self, trail_ids: List[str]) -> dict[str, tuple[int, int]]:
+        """``{trail_id: (item_count, completed_count)}``."""
+        if not trail_ids:
+            return {}
+        result = await self.session.execute(
+            select(
+                StudyTrailItem.trail_id,
+                func.count(),
+                func.count(StudyTrailItem.completed_at),
+            )
+            .where(StudyTrailItem.trail_id.in_(trail_ids))
+            .group_by(StudyTrailItem.trail_id)
+        )
+        return {trail_id: (total, done) for trail_id, total, done in result.all()}
+
+    async def category_counts(self, trail_ids: List[str]) -> List[tuple[str, str, int]]:
+        """``(trail_id, category_id, count)`` over each trail's DISTINCT live media."""
+        if not trail_ids:
+            return []
+        distinct_media = (
+            select(
+                StudyTrailItem.trail_id,
+                StudyTrailItem.media_type,
+                StudyTrailItem.media_id,
+            )
+            .where(StudyTrailItem.trail_id.in_(trail_ids))
+            .distinct()
+            .subquery()
+        )
+        result = await self.session.execute(
+            select(
+                distinct_media.c.trail_id,
+                MediaCategory.category_id,
+                func.count(),
+            )
+            .select_from(distinct_media)
+            .join(
+                MediaCategory,
+                and_(
+                    MediaCategory.media_type == distinct_media.c.media_type,
+                    MediaCategory.media_id == distinct_media.c.media_id,
+                ),
+            )
+            .where(
+                media_exists_clause(
+                    distinct_media.c.media_type, distinct_media.c.media_id
+                )
+            )
+            .group_by(distinct_media.c.trail_id, MediaCategory.category_id)
+        )
+        return [tuple(row) for row in result.all()]
+
+    async def modes_for_media(self, media_type: str, media_id: str) -> dict[str, set]:
+        """``{trail_id: {mode, ...}}`` for trails that already contain the media."""
+        result = await self.session.execute(
+            select(StudyTrailItem.trail_id, StudyTrailItem.mode).where(
+                StudyTrailItem.media_type == media_type,
+                StudyTrailItem.media_id == media_id,
+            )
+        )
+        modes: dict[str, set] = {}
+        for trail_id, mode in result.all():
+            modes.setdefault(trail_id, set()).add(mode)
+        return modes

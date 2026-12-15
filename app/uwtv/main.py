@@ -92,6 +92,7 @@ from app.db.database import (
 )
 from app.db.models import Folder
 from app.db.repositories import FolderRepository, AudioRepository, VideoRepository
+from app.uwtv.library_routes import router as library_router
 
 
 @asynccontextmanager
@@ -179,6 +180,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Categorias e trilhas de estudo (app/uwtv/library_routes.py)
+app.include_router(library_router)
 
 # Instâncias globais dos gerenciadores
 stream_manager = VideoStreamManager()

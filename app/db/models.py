@@ -11,6 +11,9 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     CheckConstraint,
+    Index,
+    UniqueConstraint,
+    func,
     inspect as sa_inspect,
     text,
 )
@@ -28,6 +31,12 @@ STORAGE_BACKENDS: tuple[str, ...] = ("local", "s3")
 
 def is_valid_storage_backend(value: str) -> bool:
     return value in STORAGE_BACKENDS
+
+
+# Library associations (categories, study trails) are keyed by
+# ``(media_type, media_id)`` because audio and video ids can collide.
+MEDIA_TYPES: tuple[str, ...] = ("audio", "video")
+TRAIL_ITEM_MODES: tuple[str, ...] = ("media", "transcription")
 
 
 class Base(DeclarativeBase):
@@ -359,3 +368,104 @@ class Video(Base):
             if self.modified_date
             else None,
         }
+
+
+class Category(Base):
+    """User-defined category (tag) applied to audios and videos."""
+
+    __tablename__ = "categories"
+
+    id: Mapped[str] = mapped_column(
+        String(100), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    name: Mapped[str] = mapped_column(String(60), nullable=False)
+    color: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    created_date: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.now
+    )
+
+
+# Backstop for the case-insensitive uniqueness enforced in code. SQLite's
+# lower() only folds ASCII, so the application check (casefold) is stricter.
+Index("uq_categories_name_lower", func.lower(Category.name), unique=True)
+
+
+class MediaCategory(Base):
+    """Association between a category and one audio/video."""
+
+    __tablename__ = "media_categories"
+    __table_args__ = (
+        CheckConstraint(
+            "media_type IN ('audio', 'video')",
+            name="ck_media_categories_media_type",
+        ),
+        Index("ix_media_categories_media", "media_type", "media_id"),
+    )
+
+    category_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("categories.id"), primary_key=True, index=True
+    )
+    media_type: Mapped[str] = mapped_column(String(10), primary_key=True)
+    media_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    created_date: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.now
+    )
+
+
+class StudyTrail(Base):
+    """Ordered study track ("trilha") of audios, videos and transcriptions."""
+
+    __tablename__ = "study_trails"
+
+    id: Mapped[str] = mapped_column(
+        String(100), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    color: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    created_date: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.now
+    )
+    modified_date: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.now
+    )
+
+
+class StudyTrailItem(Base):
+    """One step of a study trail: a media or its transcription."""
+
+    __tablename__ = "study_trail_items"
+    __table_args__ = (
+        CheckConstraint(
+            "media_type IN ('audio', 'video')",
+            name="ck_study_trail_items_media_type",
+        ),
+        CheckConstraint(
+            "mode IN ('media', 'transcription')",
+            name="ck_study_trail_items_mode",
+        ),
+        UniqueConstraint(
+            "trail_id",
+            "media_type",
+            "media_id",
+            "mode",
+            name="uq_study_trail_items_media_mode",
+        ),
+        Index("ix_study_trail_items_media", "media_type", "media_id"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(100), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    trail_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("study_trails.id"), nullable=False, index=True
+    )
+    media_type: Mapped[str] = mapped_column(String(10), nullable=False)
+    media_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    mode: Mapped[str] = mapped_column(String(20), nullable=False, default="media")
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_date: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.now
+    )

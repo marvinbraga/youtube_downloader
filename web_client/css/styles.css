@@ -2475,3 +2475,391 @@ audio::-webkit-media-controls-panel {
         order: 3;
     }
 }
+
+/* ------------------------------------------------------------------
+   Categorias (chips, filtro, gerenciador)
+   ------------------------------------------------------------------ */
+.yd-category-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-top: 0.35rem;
+    min-width: 0;
+}
+
+.yd-category-chips[hidden] {
+    display: none !important;
+}
+
+.yd-category-chip {
+    --yd-chip-color: #6C8EF5;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    max-width: 100%;
+    padding: 0.1rem 0.5rem;
+    border-radius: var(--yd-radius-full);
+    font-size: 0.72rem;
+    line-height: 1.4;
+    color: var(--yd-text-primary);
+    background: color-mix(in srgb, var(--yd-chip-color) 16%, transparent);
+    border: 1px solid color-mix(in srgb, var(--yd-chip-color) 45%, transparent);
+    white-space: nowrap;
+}
+
+.yd-category-chip__dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--yd-chip-color);
+    flex-shrink: 0;
+}
+
+.yd-category-chip__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.yd-category-chip__count {
+    font-variant-numeric: tabular-nums;
+    color: var(--yd-text-secondary);
+    font-weight: 600;
+}
+
+.yd-category-chip--more {
+    background: var(--yd-surface-glass-strong);
+    border-color: var(--yd-border-strong);
+    color: var(--yd-text-secondary);
+}
+
+.yd-collection-card .yd-category-chips,
+.yd-album-card .yd-category-chips,
+.yd-trail-card .yd-category-chips {
+    margin-top: 0.5rem;
+}
+
+.yd-category-filter {
+    max-width: 15rem;
+}
+
+.yd-category-manager {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.yd-category-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.yd-category-row .form-control-color {
+    width: 2.25rem;
+    height: 2rem;
+    padding: 0.15rem;
+    flex-shrink: 0;
+}
+
+.yd-category-row .js-cat-name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.yd-category-row__count {
+    font-size: 0.75rem;
+    color: var(--yd-text-secondary);
+    white-space: nowrap;
+}
+
+.yd-category-checklist {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.yd-category-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.55rem;
+    border: 1px solid var(--yd-border);
+    border-radius: var(--yd-radius-md);
+    cursor: pointer;
+    max-width: 100%;
+}
+
+.yd-category-option:hover {
+    background: var(--yd-bg-hover);
+}
+
+.yd-category-option .form-check-input {
+    margin: 0;
+    flex-shrink: 0;
+}
+
+.yd-action-btn.is-armed,
+.btn.is-armed {
+    background: var(--yd-accent-primary);
+    border-color: var(--yd-accent-primary);
+    color: #fff;
+}
+
+.yd-collection-episode__meta,
+.yd-album-track__meta {
+    min-width: 0;
+}
+
+.yd-collection-episode__lib {
+    display: inline-flex;
+    gap: var(--yd-space-2);
+    flex-shrink: 0;
+}
+
+/* ------------------------------------------------------------------
+   Trilhas de estudo
+   ------------------------------------------------------------------ */
+.yd-trail-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 1rem;
+}
+
+.yd-trail-card {
+    --yd-trail-color: var(--yd-accent-primary);
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    background: var(--yd-bg-surface);
+    border: 1px solid var(--yd-border);
+    border-radius: 0.75rem;
+    padding: 1rem 1rem 0.9rem 1.15rem;
+    cursor: pointer;
+    text-align: left;
+    color: inherit;
+    width: 100%;
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.yd-trail-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--yd-border-strong);
+    box-shadow: var(--yd-shadow-md);
+}
+
+.yd-trail-card:focus-visible {
+    outline: 2px solid var(--yd-accent-primary);
+    outline-offset: 2px;
+}
+
+.yd-trail-card__accent {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 4px;
+    background: var(--yd-trail-color);
+}
+
+.yd-trail-card__eyebrow {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--yd-text-tertiary);
+    margin: 0;
+}
+
+.yd-trail-card__title {
+    font-weight: 600;
+    font-size: 1rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.yd-trail-card__desc {
+    font-size: 0.8rem;
+    color: var(--yd-text-secondary);
+    margin: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.yd-trail-dot {
+    --yd-trail-color: var(--yd-accent-primary);
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 50%;
+    background: var(--yd-trail-color);
+    flex-shrink: 0;
+}
+
+.yd-trail-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    margin-top: 0.6rem;
+}
+
+.yd-trail-progress__bar {
+    height: 6px;
+    border-radius: var(--yd-radius-full);
+    background: var(--yd-bg-overlay);
+    overflow: hidden;
+}
+
+.yd-trail-progress__bar > span {
+    display: block;
+    height: 100%;
+    background: var(--yd-success);
+    border-radius: inherit;
+    transition: width 0.25s ease;
+}
+
+.yd-trail-progress__label {
+    font-size: 0.75rem;
+    color: var(--yd-text-secondary);
+}
+
+.yd-trail-hero {
+    --yd-trail-color: var(--yd-accent-primary);
+    border-left: 4px solid var(--yd-trail-color);
+}
+
+.yd-trail-hero__title {
+    font-weight: 700;
+    word-break: break-word;
+}
+
+.yd-trail-hero__desc {
+    color: var(--yd-text-secondary);
+    white-space: pre-wrap;
+    margin-bottom: 0.75rem;
+}
+
+.yd-trail-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--yd-divider);
+}
+
+.yd-trail-item:last-child {
+    border-bottom: none;
+}
+
+.yd-trail-item__check {
+    margin-top: 0.3rem;
+    flex-shrink: 0;
+    cursor: pointer;
+}
+
+.yd-trail-item__num {
+    width: 1.5rem;
+    text-align: center;
+    color: var(--yd-text-tertiary);
+    font-variant-numeric: tabular-nums;
+    padding-top: 0.15rem;
+    flex-shrink: 0;
+}
+
+.yd-trail-item__type {
+    display: inline-flex;
+    align-items: center;
+    font-size: 0.72rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: var(--yd-radius-full);
+    flex-shrink: 0;
+    margin-top: 0.1rem;
+}
+
+.yd-trail-item__type--video {
+    background: var(--yd-accent-primary-muted);
+    color: var(--yd-accent-primary);
+}
+
+.yd-trail-item__type--audio {
+    background: var(--yd-info-muted);
+    color: var(--yd-info);
+}
+
+.yd-trail-item__type--transcription {
+    background: var(--yd-warning-muted);
+    color: var(--yd-warning);
+}
+
+.yd-trail-item__meta {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.yd-trail-item__title {
+    display: block;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.yd-trail-item.is-unavailable .yd-trail-item__title {
+    cursor: default;
+    color: var(--yd-text-secondary);
+}
+
+.yd-trail-item.is-done .yd-trail-item__title {
+    color: var(--yd-text-secondary);
+    text-decoration: line-through;
+    text-decoration-color: var(--yd-text-tertiary);
+}
+
+.yd-trail-item__sub {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+    font-size: 0.75rem;
+    color: var(--yd-text-secondary);
+    margin-top: 0.15rem;
+}
+
+.yd-trail-item__note {
+    margin-top: 0.4rem;
+    font-size: 0.8rem;
+    color: var(--yd-text-secondary);
+    white-space: pre-wrap;
+    border-left: 2px solid var(--yd-border-strong);
+    padding-left: 0.5rem;
+}
+
+.yd-trail-item__note[hidden],
+.yd-trail-item__note-editor[hidden] {
+    display: none !important;
+}
+
+.yd-trail-item__note-editor {
+    margin-top: 0.5rem;
+}
+
+.yd-trail-item .yd-action-group {
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+@media (max-width: 575.98px) {
+    .yd-trail-item {
+        flex-wrap: wrap;
+    }
+
+    .yd-trail-item .yd-action-group {
+        width: 100%;
+    }
+
+    .yd-category-filter {
+        max-width: none;
+    }
+}

@@ -113,6 +113,14 @@
                     <span>Álbuns</span>
                 </button>
             </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link d-flex align-items-center justify-content-center gap-2"
+                        id="trails-tab" data-bs-toggle="pill" data-bs-target="#trails-pane"
+                        type="button" role="tab">
+                    <i class="bi bi-signpost-split"></i>
+                    <span>Trilhas</span>
+                </button>
+            </li>
         </ul>
 
         <!-- Tab Content -->
@@ -234,6 +242,15 @@
                             <option value="size-desc">Tamanho (maior)</option>
                         </select>
                     </div>
+                    <div class="input-group yd-album-sort yd-category-filter">
+                        <span class="input-group-text" aria-hidden="true"><i class="bi bi-tag"></i></span>
+                        <select class="form-select" id="audioCategoryFilter" aria-label="Filtrar áudios por categoria">
+                            <option value="">Todas as categorias</option>
+                        </select>
+                    </div>
+                    <button class="btn btn-outline-secondary" id="manageCategoriesAudioBtn" title="Gerenciar categorias">
+                        <i class="bi bi-tags"></i>
+                    </button>
                     <button class="btn btn-outline-secondary yd-most-played-btn" id="mostPlayedAudioBtn" title="Mais tocados">
                         <i class="bi bi-bar-chart-line"></i>
                     </button>
@@ -313,6 +330,15 @@
                                 <option value="size-desc">Tamanho (maior)</option>
                             </select>
                         </div>
+                        <div class="input-group yd-album-sort yd-category-filter">
+                            <span class="input-group-text" aria-hidden="true"><i class="bi bi-tag"></i></span>
+                            <select class="form-select" id="videoCategoryFilter" aria-label="Filtrar vídeos por categoria">
+                                <option value="">Todas as categorias</option>
+                            </select>
+                        </div>
+                        <button class="btn btn-outline-secondary" id="manageCategoriesVideoBtn" title="Gerenciar categorias">
+                            <i class="bi bi-tags"></i>
+                        </button>
                         <button class="btn btn-outline-secondary yd-most-played-btn" id="mostPlayedVideoBtn" title="Mais tocados">
                             <i class="bi bi-bar-chart-line"></i>
                         </button>
@@ -495,7 +521,8 @@
                                     <p class="text-uppercase small text-secondary mb-1">Álbum</p>
                                     <h3 class="yd-album-title text-truncate mb-1" id="albumDetailTitle">—</h3>
                                     <p class="yd-album-artist mb-2" id="albumDetailArtist">Vários</p>
-                                    <p class="text-secondary small mb-3" id="albumDetailMeta">0 faixas</p>
+                                    <p class="text-secondary small mb-2" id="albumDetailMeta">0 faixas</p>
+                                    <div class="yd-category-chips yd-category-chips--summary justify-content-center justify-content-md-start mb-3" id="albumDetailCategories" data-cat-max="10" hidden></div>
                                     <div class="d-flex flex-wrap gap-2 justify-content-center justify-content-md-start">
                                         <button class="btn btn-danger" id="albumPlayAllBtn" disabled>
                                             <i class="bi bi-play-fill me-1"></i>Tocar tudo
@@ -544,6 +571,51 @@
                             </div>
                         </div>
                     </div>
+                </div>
+            </div>
+
+            <!-- Trails Tab -->
+            <div class="tab-pane fade" id="trails-pane" role="tabpanel" tabindex="0">
+                <div id="trailsLibraryView">
+                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                        <div>
+                            <h4 class="mb-1"><i class="bi bi-signpost-split text-danger me-2"></i>Trilhas de estudo</h4>
+                            <p class="text-secondary mb-0 small">Sequências de vídeos, áudios e transcrições para estudar em ordem</p>
+                        </div>
+                        <div class="d-flex gap-2">
+                            <button class="btn btn-outline-secondary" id="trailsManageCategoriesBtn" title="Gerenciar categorias">
+                                <i class="bi bi-tags me-1"></i>Categorias
+                            </button>
+                            <button class="btn btn-danger" id="createTrailBtn">
+                                <i class="bi bi-plus-lg me-1"></i>Nova trilha
+                            </button>
+                            <button class="btn btn-outline-secondary" id="refreshTrailsBtn" title="Atualizar">
+                                <i class="bi bi-arrow-clockwise"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="input-group yd-search-group mb-3">
+                        <span class="input-group-text"><i class="bi bi-search"></i></span>
+                        <input type="text" class="form-control yd-search-input" id="searchTrailsInput"
+                               placeholder="Buscar trilhas por nome, descrição ou categoria... (tecle / para focar)">
+                        <button type="button" class="btn btn-outline-secondary yd-search-clear" data-target="#searchTrailsInput" title="Limpar busca" hidden>
+                            <i class="bi bi-x-lg"></i>
+                        </button>
+                    </div>
+                    <div class="yd-trail-grid" id="trailGrid">
+                        <div class="yd-empty-state" style="grid-column: 1 / -1;">
+                            <div class="spinner-border text-danger mb-3" role="status">
+                                <span class="visually-hidden">Carregando...</span>
+                            </div>
+                            <p class="mb-0">Carregando trilhas...</p>
+                        </div>
+                    </div>
+                </div>
+                <div id="trailDetailView" class="d-none">
+                    <button type="button" class="btn btn-outline-secondary btn-sm mb-3" id="trailBackBtn">
+                        <i class="bi bi-arrow-left me-1"></i>Voltar às trilhas
+                    </button>
+                    <div id="trailDetail"></div>
                 </div>
             </div>
 
@@ -904,6 +976,127 @@
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
                         <i class="bi bi-x-lg me-1"></i>Cancelar
                     </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Manage Categories Modal -->
+    <div class="modal fade" id="categoriesModal" tabindex="-1" aria-labelledby="categoriesModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="categoriesModalLabel">
+                        <i class="bi bi-tags text-danger me-2"></i>Categorias
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <form class="d-flex gap-2 mb-3" id="categoryManagerForm">
+                        <input type="color" class="form-control form-control-color" id="categoryManagerColor" value="#6C8EF5" title="Cor da nova categoria" aria-label="Cor da nova categoria">
+                        <input type="text" class="form-control" id="categoryManagerName" maxlength="60" placeholder="Nova categoria (ex.: Teologia)" aria-label="Nome da nova categoria">
+                        <button type="submit" class="btn btn-danger flex-shrink-0"><i class="bi bi-plus-lg me-1"></i>Criar</button>
+                    </form>
+                    <p class="small text-secondary">Edite o nome ou a cor direto na lista. Excluir uma categoria só remove a marcação; as mídias continuam.</p>
+                    <div id="categoryManagerList" class="yd-category-manager"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Fechar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Media Categories Modal -->
+    <div class="modal fade" id="mediaCategoriesModal" tabindex="-1" aria-labelledby="mediaCategoriesModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="mediaCategoriesModalLabel">
+                        <i class="bi bi-tags text-danger me-2"></i>Marcar categorias
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-secondary mb-3 text-truncate" id="mediaCategoriesTitle"></p>
+                    <div class="yd-category-checklist" id="mediaCategoriesList"></div>
+                    <form class="d-flex gap-2 mt-3" id="mediaCategoriesQuickForm">
+                        <input type="color" class="form-control form-control-color" id="mediaCategoriesQuickColor" value="#6C8EF5" title="Cor" aria-label="Cor da nova categoria">
+                        <input type="text" class="form-control form-control-sm" id="mediaCategoriesQuickName" maxlength="60" placeholder="Nova categoria" aria-label="Nome da nova categoria">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary flex-shrink-0"><i class="bi bi-plus-lg me-1"></i>Criar</button>
+                    </form>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="button" class="btn btn-danger" id="mediaCategoriesSaveBtn">
+                        <i class="bi bi-check-lg me-1"></i>Salvar
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Add To Trail Modal -->
+    <div class="modal fade" id="addToTrailModal" tabindex="-1" aria-labelledby="addToTrailModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="addToTrailModalLabel">
+                        <i class="bi bi-signpost-split text-danger me-2"></i>Adicionar à trilha
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-secondary mb-2 text-truncate" id="addToTrailTitle"></p>
+                    <div class="btn-group btn-group-sm mb-2" role="group" aria-label="O que adicionar">
+                        <input type="radio" class="btn-check" name="addToTrailMode" id="addToTrailModeMedia" value="media" checked>
+                        <label class="btn btn-outline-secondary" for="addToTrailModeMedia"><i class="bi bi-play-circle me-1"></i>Mídia</label>
+                        <input type="radio" class="btn-check" name="addToTrailMode" id="addToTrailModeTranscription" value="transcription">
+                        <label class="btn btn-outline-secondary" for="addToTrailModeTranscription"><i class="bi bi-file-text me-1"></i>Transcrição</label>
+                    </div>
+                    <p class="small text-secondary mb-3" id="addToTrailModeHint"></p>
+                    <div class="list-group" id="addToTrailList"></div>
+                    <form class="d-flex gap-2 mt-3" id="addToTrailQuickForm">
+                        <input type="text" class="form-control form-control-sm" id="addToTrailQuickName" maxlength="120" placeholder="Nova trilha" aria-label="Nome da nova trilha">
+                        <button type="submit" class="btn btn-sm btn-outline-danger flex-shrink-0"><i class="bi bi-plus-lg me-1"></i>Criar e adicionar</button>
+                    </form>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Fechar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Create/Edit Trail Modal -->
+    <div class="modal fade" id="trailModal" tabindex="-1" aria-labelledby="trailModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="trailModalLabel">
+                        <i class="bi bi-signpost-split text-danger me-2"></i><span id="trailModalLabelText">Nova trilha</span>
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <form id="trailForm">
+                        <div class="mb-3">
+                            <label for="trailName" class="form-label">Nome</label>
+                            <input type="text" class="form-control" id="trailName" maxlength="120" required placeholder="Ex.: Introdução à Patrística">
+                        </div>
+                        <div class="mb-3">
+                            <label for="trailDescription" class="form-label">Descrição (opcional)</label>
+                            <textarea class="form-control" id="trailDescription" rows="3" maxlength="2000" placeholder="Objetivo da trilha, ordem sugerida..."></textarea>
+                        </div>
+                        <div>
+                            <label for="trailColor" class="form-label">Cor</label>
+                            <input type="color" class="form-control form-control-color" id="trailColor" value="#E63946">
+                        </div>
+                    </form>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="button" class="btn btn-danger" id="saveTrailBtn"><i class="bi bi-check-lg me-1"></i>Salvar</button>
                 </div>
             </div>
         </div>

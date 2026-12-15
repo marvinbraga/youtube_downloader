@@ -299,6 +299,7 @@ $(document).ready(function() {
             loadAudioList();
             loadVideoList();
             loadAlbums();
+            loadCategoryData();
 
         } catch (error) {
             console.error('Authentication error:', error);
@@ -833,10 +834,16 @@ $(document).ready(function() {
     function renderAudioList(audios, searchTerm = '') {
         const container = $('#audioList');
         container.empty();
+        const categoryFilter = $('#audioCategoryFilter').val() || '';
+        audios = applyCategoryFilter('audio', audios, categoryFilter);
         audios = sortMediaList(audios, listSortMode('audioSort'));
         renderedAudios = audios;
 
         if (audios.length === 0) {
+            if (categoryFilter && !searchTerm) {
+                container.html(categoryFilterEmptyHtml('áudio', categoryFilter, '#audioCategoryFilter'));
+                return;
+            }
             if (searchTerm) {
                 container.html(`
                     <div class="yd-empty-state">
@@ -883,6 +890,7 @@ $(document).ready(function() {
                                 <span class="me-3"><i class="bi bi-calendar me-1"></i>${formatDate(audio.modified_date)}</span>
                                 ${playCountBadge('audio', audio)}
                             </div>
+                            ${mediaCategoryChipsHtml('audio', audio.id)}
                             <div class="yd-media-path text-truncate font-monospace mt-1" title="${escapeHtml(audio.path || '')}">
                                 <i class="bi bi-folder2-open me-1"></i><span class="yd-media-path__text">${escapeHtml(audio.path || '(sem caminho registrado)')}</span>
                                 ${audio.path ? `<button type="button" class="btn btn-link p-0 ms-1 align-baseline copy-path-btn" data-path="${escapeHtml(audio.path)}" title="Copiar caminho"><i class="bi bi-clipboard"></i></button>` : ''}
@@ -893,6 +901,7 @@ $(document).ready(function() {
                             <button class="btn btn-sm btn-danger yd-action-btn play-audio-btn" data-id="${audio.id}" title="Reproduzir">
                                 <i class="bi bi-play-fill"></i>
                             </button>
+                            ${mediaLibraryButtonsHtml()}
                             <button class="btn btn-sm btn-outline-danger yd-action-btn delete-audio-btn" data-id="${audio.id}" title="Excluir">
                                 <i class="bi bi-trash"></i>
                             </button>
@@ -912,6 +921,7 @@ $(document).ready(function() {
                 e.stopPropagation();
                 confirmDeleteAudio(audio);
             });
+            bindMediaLibraryButtons(item, 'audio', audio);
 
             item.find('.copy-path-btn').on('click', (e) => {
                 e.preventDefault();
@@ -1048,6 +1058,8 @@ $(document).ready(function() {
 
     function renderVideoList(videos, searchTerm = '') {
         const term = (searchTerm || '').trim();
+        const categoryFilter = $('#videoCategoryFilter').val() || '';
+        videos = applyCategoryFilter('video', videos, categoryFilter);
         const { collections, avulsos } = partitionVideos(videos);
         let shownCollections = collections;
         let shownAvulsos = avulsos;
@@ -1061,7 +1073,7 @@ $(document).ready(function() {
             shownAvulsos = avulsos.filter((v) => videoMatchesSearch(v, term));
         }
 
-        if (term) {
+        if (term || categoryFilter) {
             $('#videoContinueSection').addClass('d-none');
         } else {
             renderContinueWatching(videos);
@@ -1082,7 +1094,9 @@ $(document).ready(function() {
             $collectionsSection.addClass('d-none');
             $avulsosHeading.addClass('d-none');
             $avulsosSection.removeClass('d-none');
-            if (term) {
+            if (categoryFilter && !term) {
+                container.html(categoryFilterEmptyHtml('vídeo', categoryFilter, '#videoCategoryFilter'));
+            } else if (term) {
                 container.html(`
                     <div class="yd-empty-state">
                         <i class="bi bi-search yd-empty-state__icon"></i>
@@ -1127,6 +1141,7 @@ $(document).ready(function() {
                         <p class="yd-collection-card__eyebrow">Coleção</p>
                         <div class="yd-collection-card__title" title="${escapeHtml(col.name || '')}">${titleHtml}</div>
                         <p class="yd-collection-card__meta">${videoCountLabel(n)}</p>
+                        ${folderCategorySummaryHtml(col.id, 2)}
                     </button>
                 `);
                 setCollectionCover(card.find('.yd-collection-cover'), cover, col.name);
@@ -1170,6 +1185,7 @@ $(document).ready(function() {
                             ${playCountBadge('video', video)}
                             ${watchProgressHtml(video)}
                         </div>
+                        ${mediaCategoryChipsHtml('video', video.id)}
                         <div class="yd-media-path text-truncate font-monospace mt-1" title="${escapeHtml(video.path || '')}">
                             <i class="bi bi-folder2-open me-1"></i><span class="yd-media-path__text">${escapeHtml(video.path || '(sem caminho registrado)')}</span>
                             ${video.path ? `<button type="button" class="btn btn-link p-0 ms-1 align-baseline copy-path-btn" data-path="${escapeHtml(video.path)}" title="Copiar caminho"><i class="bi bi-clipboard"></i></button>` : ''}
@@ -1181,6 +1197,7 @@ $(document).ready(function() {
                                 ${video.download_status !== 'ready' ? 'disabled' : ''} title="Reproduzir">
                             <i class="bi bi-play-fill"></i>
                         </button>
+                        ${mediaLibraryButtonsHtml()}
                         <button class="btn btn-sm btn-outline-danger yd-action-btn delete-video-btn" data-id="${video.id}" title="Excluir">
                             <i class="bi bi-trash"></i>
                         </button>
@@ -1202,6 +1219,7 @@ $(document).ready(function() {
             e.stopPropagation();
             confirmDeleteVideo(video);
         });
+        bindMediaLibraryButtons(item, 'video', video);
 
         item.find('.copy-path-btn').on('click', (e) => {
             e.preventDefault();
@@ -1493,7 +1511,8 @@ $(document).ready(function() {
                         <div class="flex-grow-1 text-center text-md-start min-width-0 w-100">
                             <p class="text-uppercase small text-secondary mb-1">Coleção</p>
                             <h3 class="yd-collection-title text-truncate mb-1" title="${escapeHtml(title)}">${escapeHtml(title)}</h3>
-                            <p class="text-secondary small mb-3">${escapeHtml(meta)}</p>
+                            <p class="text-secondary small mb-2">${escapeHtml(meta)}</p>
+                            ${folderCategorySummaryHtml(folder.id, 10, 'justify-content-center justify-content-md-start mb-3')}
                             <div class="d-flex flex-wrap gap-2 justify-content-center justify-content-md-start">
                                 <button type="button" class="btn btn-danger js-collection-play" ${playDisabledAttrs}>
                                     <i class="bi bi-play-fill me-1"></i>Reproduzir
@@ -1535,6 +1554,7 @@ $(document).ready(function() {
                         <span class="yd-collection-episode__num">${escapeHtml(String(num))}</span>
                         <div class="yd-collection-episode__meta">
                             <span class="yd-collection-episode__title" title="${escapeHtml(episodeTitle)}">${escapeHtml(episodeTitle)}</span>
+                            ${mediaCategoryChipsHtml('video', video.id)}
                         </div>
                         ${watchProgressHtml(video)}
                         ${playCountBadge('video', video, 'yd-collection-episode__plays')}
@@ -1546,8 +1566,10 @@ $(document).ready(function() {
                                 ${ready ? '' : 'disabled'}>
                             <i class="bi bi-play-fill"></i>
                         </button>
+                        <span class="yd-collection-episode__lib">${mediaLibraryButtonsHtml()}</span>
                     </div>
                 `);
+                bindMediaLibraryButtons(row, 'video', video);
                 row.find('.js-collection-episode-play').on('click', (e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -2151,6 +2173,7 @@ $(document).ready(function() {
             }
             hideLoading();
             showToast('Áudio excluído com sucesso!', 'success');
+            loadCategoryData();  // contagens e resumos por pasta mudam
 
         } catch (error) {
             hideLoading();
@@ -2208,6 +2231,7 @@ $(document).ready(function() {
             await loadVideoList();
             hideLoading();
             showToast('Vídeo excluído com sucesso!', 'success');
+            loadCategoryData();  // contagens e resumos por pasta mudam
 
         } catch (error) {
             hideLoading();
@@ -2334,10 +2358,12 @@ $(document).ready(function() {
                                 <span class="ms-2"><i class="bi bi-hdd me-1"></i>${formatFileSize(media.filesize)}</span>
                                 <span class="ms-2"><i class="bi bi-calendar me-1"></i>${formatDate(media.modified_date)}</span>
                             </div>
+                            ${mediaCategoryChipsHtml(media.mediaType, media.id)}
                             ${snippetHtml}
                         </div>
                         <div class="ms-2 yd-action-group">
                             ${transcriptionStatus}
+                            ${mediaLibraryButtonsHtml()}
                             <button class="btn btn-sm btn-outline-info yd-action-btn view-transcription-btn" data-id="${media.id}"
                                     title="Ver Transcrição" ${media.transcription_status !== 'ended' ? 'disabled' : ''}>
                                 <i class="bi bi-eye"></i>
@@ -2355,6 +2381,8 @@ $(document).ready(function() {
                     </div>
                 </div>
             `);
+
+            bindMediaLibraryButtons(item, media.mediaType, media, 'transcription');
 
             item.find('.start-transcription-btn').on('click', (e) => {
                 e.preventDefault();
@@ -2915,6 +2943,7 @@ $(document).ready(function() {
                     <div class="yd-album-card__title" title="${escapeHtml(album.name)}">${titleHtml}</div>
                     <p class="yd-album-card__artist">${artistHtml}</p>
                     <p class="yd-album-card__meta">${tracks} faixa${tracks === 1 ? '' : 's'}</p>
+                    ${folderCategorySummaryHtml(album.id, 2)}
                 </button>
             `);
             setCoverElement(card.find('.yd-album-cover'), cover);
@@ -3112,6 +3141,9 @@ $(document).ready(function() {
             `${tracks.length} faixa${tracks.length === 1 ? '' : 's'}` +
             (ready < tracks.length ? ` · ${ready} pronta${ready === 1 ? '' : 's'}` : '')
         );
+        const $albumCats = $('#albumDetailCategories').attr('data-cat-folder', album.id);
+        const albumCatsInner = categorySummaryInner(folderCategorySummary[album.id], 10);
+        $albumCats.html(albumCatsInner).prop('hidden', !albumCatsInner);
         setCoverElement($('#albumDetailCover'), cover);
         if (cover) {
             $('#albumHeroBackdrop').css('background-image', `url("${cover}")`);
@@ -3432,6 +3464,7 @@ $(document).ready(function() {
                     <div class="yd-album-track__meta">
                         <span class="yd-album-track__title" title="${escapeHtml(title)}">${titleHtml}</span>
                         <span class="yd-album-track__artist" title="${escapeHtml(artistName || 'Artista desconhecido')}">${artistHtml}</span>
+                        ${mediaCategoryChipsHtml('audio', track.id)}
                     </div>
                     ${playCountBadge('audio', track, 'yd-album-track__plays')}
                     ${statusLabel}
@@ -3439,10 +3472,12 @@ $(document).ready(function() {
                         <button type="button" class="btn btn-sm btn-outline-danger yd-action-btn album-track-play" ${readyTrack ? '' : 'disabled'} title="Tocar">
                             <i class="bi bi-play-fill"></i>
                         </button>
+                        ${mediaLibraryButtonsHtml()}
                         ${deleteBtnHtml}
                     </div>
                 </div>
             `);
+            bindMediaLibraryButtons(row, 'audio', track);
             if (readyTrack) {
                 row.on('click', (e) => {
                     if ($(e.target).closest('.album-track-play, .album-track-delete').length) return;
@@ -4007,8 +4042,9 @@ $(document).ready(function() {
                             <i class="bi bi-${iconClass} yd-folder-icon" style="${colorStyle}"></i>
                         </div>
                         <div class="flex-grow-1 min-width-0">
-                            <h6 class="yd-media-title text-truncate">${folder.name}</h6>
-                            ${folder.description ? `<small class="yd-media-meta">${folder.description}</small>` : ''}
+                            <h6 class="yd-media-title text-truncate">${escapeHtml(folder.name)}</h6>
+                            ${folder.description ? `<small class="yd-media-meta">${escapeHtml(folder.description)}</small>` : ''}
+                            ${folderCategorySummaryHtml(folder.id, 4)}
                         </div>
                         <div class="ms-2 yd-action-group">
                             ${playAlbumBtn}
@@ -4619,6 +4655,7 @@ $(document).ready(function() {
                 hideLoading();
                 moveItemModal.hide();
                 showToast('Item movido com sucesso!', 'success');
+                loadCategoryData();  // contagens e resumos por pasta mudam
 
                 // Reload folder contents
                 if (currentFolderId) {
@@ -4742,8 +4779,10 @@ $(document).ready(function() {
 
             if (errorCount === 0) {
                 showToast(`${successCount} itens movidos com sucesso!`, 'success');
+                loadCategoryData();  // contagens e resumos por pasta mudam
             } else {
                 showToast(`${successCount} movidos, ${errorCount} falharam`, 'warning');
+                loadCategoryData();  // contagens e resumos por pasta mudam
             }
 
             // Clear selection and reload
@@ -4777,6 +4816,7 @@ $(document).ready(function() {
 
             hideLoading();
             showToast('Item removido da pasta!', 'success');
+            loadCategoryData();  // contagens e resumos por pasta mudam
 
             // Reload folder contents
             if (currentFolderId) {
@@ -4876,6 +4916,1069 @@ $(document).ready(function() {
 
         renderFn(filtered, searchTerm);
     }
+
+    // ========================================
+    // Categorias e Trilhas de estudo
+    // ========================================
+    // Categorias marcam áudios/vídeos (muitos-para-muitos). Coleções, álbuns,
+    // pastas e trilhas exibem um resumo das categorias das suas mídias para
+    // indicar do que tratam. Trilhas são sequências ordenadas de mídias ou
+    // transcrições, com marcação de concluído por item.
+    const CATEGORY_DEFAULT_COLOR = '#6C8EF5';
+    const CATEGORY_FILTER_NONE = '__none__';
+    let categories = [];
+    const categoryById = new Map();
+    let categoryAssignments = { audio: {}, video: {} };
+    let folderCategorySummary = {};
+    let categoryLoadSeq = 0;
+    let currentTrails = [];
+    let currentTrail = null;
+    let trailsLoaded = false;
+    let categoryTarget = null;  // { mediaType, media, selected:Set }
+    let trailTarget = null;     // { mediaType, media, trails:[] }
+    let editingTrailId = null;
+
+    const categoriesModal = new bootstrap.Modal(document.getElementById('categoriesModal'));
+    const mediaCategoriesModal = new bootstrap.Modal(document.getElementById('mediaCategoriesModal'));
+    const addToTrailModal = new bootstrap.Modal(document.getElementById('addToTrailModal'));
+    const trailModal = new bootstrap.Modal(document.getElementById('trailModal'));
+
+    function libraryRequest(method, path, body) {
+        const opts = {
+            url: `${API_BASE_URL}${path}`,
+            method,
+            headers: getAuthHeaders(),
+        };
+        if (body !== undefined) {
+            opts.data = JSON.stringify(body);
+            opts.contentType = 'application/json';
+        }
+        return $.ajax(opts);
+    }
+
+    function apiErrorMessage(error, fallback) {
+        const detail = error && error.responseJSON && error.responseJSON.detail;
+        return typeof detail === 'string' && detail ? detail : fallback;
+    }
+
+    function safeColor(color) {
+        return /^#[0-9a-fA-F]{6}$/.test(color || '') ? color : CATEGORY_DEFAULT_COLOR;
+    }
+
+    function armConfirmButton($btn, onConfirm) {
+        let armed = false;
+        let timer = null;
+        const original = $btn.html();
+        const reset = () => {
+            armed = false;
+            clearTimeout(timer);
+            $btn.html(original).removeClass('is-armed');
+        };
+        $btn.on('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (armed) {
+                reset();
+                onConfirm();
+                return;
+            }
+            armed = true;
+            const compact = $btn.hasClass('yd-action-btn');
+            $btn.addClass('is-armed').html(compact
+                ? '<i class="bi bi-check-lg"></i>'
+                : '<i class="bi bi-check-lg me-1"></i>Confirmar');
+            showToast('Clique de novo para confirmar', 'warning');
+            timer = setTimeout(reset, 3000);
+        });
+    }
+
+    // --- Dados de categorias ---
+
+    function loadCategoryData() {
+        if (!authToken) return Promise.resolve();
+        const seq = ++categoryLoadSeq;
+        return Promise.all([
+            libraryRequest('GET', '/categories'),
+            libraryRequest('GET', '/categories/assignments'),
+            libraryRequest('GET', '/categories/by-folder'),
+        ]).then(([cats, assignments, byFolder]) => {
+            if (seq !== categoryLoadSeq) return;  // uma recarga mais nova venceu
+            categories = Array.isArray(cats) ? cats : [];
+            categoryById.clear();
+            categories.forEach((c) => categoryById.set(c.id, c));
+            categoryAssignments = {
+                audio: (assignments && assignments.audio) || {},
+                video: (assignments && assignments.video) || {},
+            };
+            folderCategorySummary = byFolder || {};
+            populateCategoryFilters();
+            refreshCategoryDisplays();
+            if ($('#categoriesModal').hasClass('show')) renderCategoryManager();
+        }).catch((error) => {
+            console.warn('Could not load categories:', error);
+        });
+    }
+
+    function mediaCategoryIds(mediaType, mediaId) {
+        const ids = (categoryAssignments[mediaType] || {})[mediaId] || [];
+        return ids.filter((id) => categoryById.has(id));
+    }
+
+    function categoryChip(cat, suffixHtml = '', title = '') {
+        const tip = title || cat.name || '';
+        return `<span class="yd-category-chip" style="--yd-chip-color: ${safeColor(cat.color)}" title="${escapeHtml(tip)}"><span class="yd-category-chip__dot" aria-hidden="true"></span><span class="yd-category-chip__name">${escapeHtml(cat.name || '')}</span>${suffixHtml}</span>`;
+    }
+
+    function mediaCategoryChipsInner(mediaType, mediaId) {
+        return mediaCategoryIds(mediaType, mediaId)
+            .map((id) => categoryById.get(id))
+            .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'))
+            .map((cat) => categoryChip(cat))
+            .join('');
+    }
+
+    function mediaCategoryChipsHtml(mediaType, mediaId) {
+        const inner = mediaCategoryChipsInner(mediaType, mediaId);
+        return `<div class="yd-category-chips" data-cat-media="${mediaType}:${escapeHtml(String(mediaId))}" ${inner ? '' : 'hidden'}>${inner}</div>`;
+    }
+
+    /** Resumo "do que trata": categorias das mídias de um contêiner, com contagem. */
+    function categorySummaryInner(summary, max) {
+        const entries = (summary || [])
+            .map((entry) => {
+                const known = categoryById.get(entry.id);
+                if (categoryById.size && !known) return null;  // categoria excluída
+                return { ...entry, ...(known ? { name: known.name, color: known.color } : {}) };
+            })
+            .filter(Boolean);
+        const shown = entries.slice(0, max);
+        const rest = entries.length - shown.length;
+        const chips = shown.map((entry) => {
+            const n = entry.count || 0;
+            const title = `${entry.name}: ${n} mídia${n === 1 ? '' : 's'}`;
+            return categoryChip(entry, `<span class="yd-category-chip__count">${n}</span>`, title);
+        }).join('');
+        const more = rest > 0
+            ? `<span class="yd-category-chip yd-category-chip--more" title="${rest} outra${rest === 1 ? '' : 's'} categoria${rest === 1 ? '' : 's'}">+${rest}</span>`
+            : '';
+        return chips + more;
+    }
+
+    function folderCategorySummaryHtml(folderId, max = 3, extraClass = '') {
+        const inner = categorySummaryInner(folderCategorySummary[folderId], max);
+        return `<div class="yd-category-chips yd-category-chips--summary ${extraClass}" data-cat-folder="${escapeHtml(String(folderId))}" data-cat-max="${max}" ${inner ? '' : 'hidden'}>${inner}</div>`;
+    }
+
+    function trailCategorySummaryHtml(trail, max = 3, extraClass = '') {
+        const inner = categorySummaryInner(trail.categories, max);
+        return `<div class="yd-category-chips yd-category-chips--summary ${extraClass}" ${inner ? '' : 'hidden'}>${inner}</div>`;
+    }
+
+    /** Atualiza chips e resumos já desenhados, sem recarregar as listas. */
+    function refreshCategoryDisplays() {
+        $('[data-cat-media]').each(function() {
+            const raw = this.getAttribute('data-cat-media') || '';
+            const sep = raw.indexOf(':');
+            const inner = mediaCategoryChipsInner(raw.slice(0, sep), raw.slice(sep + 1));
+            $(this).html(inner).prop('hidden', !inner);
+        });
+        $('[data-cat-folder]').each(function() {
+            const folderId = this.getAttribute('data-cat-folder');
+            const max = Number(this.getAttribute('data-cat-max')) || 3;
+            const inner = categorySummaryInner(folderCategorySummary[folderId], max);
+            $(this).html(inner).prop('hidden', !inner);
+        });
+        // Filtros ativos dependem das marcações: redesenha as listas filtradas.
+        if ($('#audioCategoryFilter').val()) {
+            filterList(currentAudios, $('#searchAudioInput').val() || '', renderAudioList);
+        }
+        if ($('#videoCategoryFilter').val()) {
+            renderVideoList(currentVideos, $('#searchVideoInput').val() || '');
+        }
+    }
+
+    function populateCategoryFilters() {
+        ['#audioCategoryFilter', '#videoCategoryFilter'].forEach((selector) => {
+            const $select = $(selector);
+            const previous = $select.val() || '';
+            $select.empty()
+                .append('<option value="">Todas as categorias</option>')
+                .append(`<option value="${CATEGORY_FILTER_NONE}">Sem categoria</option>`);
+            categories.forEach((cat) => {
+                $select.append($('<option>').val(cat.id).text(cat.name));
+            });
+            const keep = previous === CATEGORY_FILTER_NONE || categoryById.has(previous);
+            $select.val(keep ? previous : '');
+            if (!keep && previous) $select.trigger('change');
+        });
+    }
+
+    function applyCategoryFilter(mediaType, items, filterValue) {
+        if (!filterValue) return items;
+        return (items || []).filter((item) => {
+            const ids = mediaCategoryIds(mediaType, item.id);
+            return filterValue === CATEGORY_FILTER_NONE ? ids.length === 0 : ids.includes(filterValue);
+        });
+    }
+
+    function categoryFilterLabel(filterValue) {
+        if (filterValue === CATEGORY_FILTER_NONE) return 'sem categoria';
+        const cat = categoryById.get(filterValue);
+        return cat ? `na categoria "${cat.name}"` : 'nesta categoria';
+    }
+
+    function categoryFilterEmptyHtml(kindLabel, filterValue, selector) {
+        return `
+            <div class="yd-empty-state">
+                <i class="bi bi-tag yd-empty-state__icon"></i>
+                <p class="yd-empty-state__title">Nenhum ${kindLabel} ${escapeHtml(categoryFilterLabel(filterValue))}</p>
+                <p class="yd-empty-state__desc">Marque itens pelo botão <i class="bi bi-tags"></i> ou escolha outra categoria.</p>
+                <button type="button" class="btn btn-sm btn-outline-secondary mt-2" data-clear-category="${selector}">
+                    <i class="bi bi-x-lg me-1"></i>Mostrar todas
+                </button>
+            </div>
+        `;
+    }
+
+    $(document).on('click', '[data-clear-category]', function() {
+        $($(this).attr('data-clear-category')).val('').trigger('change');
+    });
+
+    // --- Botões de categoria/trilha nas linhas de mídia ---
+
+    function mediaLibraryButtonsHtml() {
+        return `
+            <button type="button" class="btn btn-sm btn-outline-secondary yd-action-btn js-media-categories" title="Categorias" aria-label="Categorias">
+                <i class="bi bi-tags"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary yd-action-btn js-media-trail" title="Adicionar à trilha de estudo" aria-label="Adicionar à trilha de estudo">
+                <i class="bi bi-signpost-split"></i>
+            </button>
+        `;
+    }
+
+    function bindMediaLibraryButtons($row, mediaType, media, defaultMode = 'media') {
+        $row.find('.js-media-categories').on('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openMediaCategoriesModal(mediaType, media);
+        });
+        $row.find('.js-media-trail').on('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openAddToTrailModal(mediaType, media, defaultMode);
+        });
+    }
+
+    // --- Gerenciar categorias ---
+
+    async function createCategory(name, color) {
+        try {
+            const created = await libraryRequest('POST', '/categories', { name, color: safeColor(color) });
+            categories.push(created);
+            categories.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR', { sensitivity: 'base' }));
+            categoryById.set(created.id, created);
+            populateCategoryFilters();
+            loadCategoryData();
+            return created;
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            showToast(apiErrorMessage(error, 'Erro ao criar categoria'), error.status === 409 ? 'warning' : 'error');
+            return null;
+        }
+    }
+
+    async function updateCategory(cat, changes, inputEl = null) {
+        try {
+            const updated = await libraryRequest('PUT', `/categories/${encodeURIComponent(cat.id)}`, changes);
+            Object.assign(cat, updated);
+            categoryById.set(cat.id, cat);
+            populateCategoryFilters();
+            refreshCategoryDisplays();
+            loadCategoryData();
+            if (currentTrail) renderTrailDetail();
+            renderTrailGrid();
+        } catch (error) {
+            if (inputEl) inputEl.value = changes.name !== undefined ? cat.name : safeColor(cat.color);
+            showToast(apiErrorMessage(error, 'Erro ao atualizar categoria'), error.status === 409 ? 'warning' : 'error');
+        }
+    }
+
+    async function deleteCategory(cat) {
+        try {
+            await libraryRequest('DELETE', `/categories/${encodeURIComponent(cat.id)}`);
+            showToast(`Categoria "${cat.name}" excluída`, 'success');
+            await loadCategoryData();
+            renderCategoryManager();
+            if (currentTrail) reloadCurrentTrail();
+            if (trailsLoaded) loadTrails({ silent: true });
+        } catch (error) {
+            showToast(apiErrorMessage(error, 'Erro ao excluir categoria'), 'error');
+        }
+    }
+
+    function openCategoriesManager() {
+        $('#categoryManagerName').val('');
+        renderCategoryManager();
+        categoriesModal.show();
+        loadCategoryData();
+    }
+
+    function categoryUsageLabel(cat) {
+        const parts = [];
+        const a = cat.audio_count || 0;
+        const v = cat.video_count || 0;
+        if (a) parts.push(`${a} áudio${a === 1 ? '' : 's'}`);
+        if (v) parts.push(`${v} vídeo${v === 1 ? '' : 's'}`);
+        return parts.length ? parts.join(' · ') : 'sem mídias';
+    }
+
+    function renderCategoryManager() {
+        const $list = $('#categoryManagerList').empty();
+        if (!categories.length) {
+            $list.html('<p class="text-secondary small mb-0">Nenhuma categoria ainda. Crie a primeira acima.</p>');
+            return;
+        }
+        categories.forEach((cat) => {
+            const row = $(`
+                <div class="yd-category-row">
+                    <input type="color" class="form-control form-control-color js-cat-color" value="${safeColor(cat.color)}" title="Cor da categoria" aria-label="Cor da categoria ${escapeHtml(cat.name)}">
+                    <input type="text" class="form-control form-control-sm js-cat-name" maxlength="60" value="${escapeHtml(cat.name)}" aria-label="Nome da categoria">
+                    <span class="yd-category-row__count">${escapeHtml(categoryUsageLabel(cat))}</span>
+                    <button type="button" class="btn btn-sm btn-outline-danger yd-action-btn js-cat-delete" title="Excluir categoria (as mídias não são apagadas)">
+                        <i class="bi bi-trash"></i>
+                    </button>
+                </div>
+            `);
+            row.find('.js-cat-color').on('change', (e) => updateCategory(cat, { color: e.target.value }, e.target));
+            const $name = row.find('.js-cat-name');
+            $name.on('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.target.blur();
+                }
+            });
+            $name.on('blur', (e) => {
+                const value = e.target.value.trim();
+                if (!value) {
+                    e.target.value = cat.name;
+                    return;
+                }
+                if (value !== cat.name) updateCategory(cat, { name: value }, e.target);
+            });
+            armConfirmButton(row.find('.js-cat-delete'), () => deleteCategory(cat));
+            $list.append(row);
+        });
+    }
+
+    $('#categoryManagerForm').on('submit', async (e) => {
+        e.preventDefault();
+        const name = ($('#categoryManagerName').val() || '').trim();
+        if (!name) return;
+        const created = await createCategory(name, $('#categoryManagerColor').val());
+        if (created) {
+            $('#categoryManagerName').val('');
+            renderCategoryManager();
+        }
+    });
+
+    // --- Marcar categorias de uma mídia ---
+
+    function openMediaCategoriesModal(mediaType, media) {
+        if (!media || !media.id) return;
+        categoryTarget = {
+            mediaType,
+            media,
+            selected: new Set(mediaCategoryIds(mediaType, media.id)),
+        };
+        const kind = mediaType === 'video' ? 'Vídeo' : 'Áudio';
+        $('#mediaCategoriesTitle').text(`${kind}: ${media.title || media.name || media.id}`);
+        $('#mediaCategoriesQuickName').val('');
+        renderMediaCategoriesList();
+        mediaCategoriesModal.show();
+    }
+
+    function renderMediaCategoriesList() {
+        const $list = $('#mediaCategoriesList').empty();
+        if (!categoryTarget) return;
+        if (!categories.length) {
+            $list.html('<p class="text-secondary small mb-0">Nenhuma categoria criada ainda. Crie uma abaixo.</p>');
+            return;
+        }
+        categories.forEach((cat) => {
+            const inputId = `media-cat-${cat.id}`;
+            const checked = categoryTarget.selected.has(cat.id);
+            const row = $(`
+                <label class="yd-category-option" for="${escapeHtml(inputId)}">
+                    <input type="checkbox" class="form-check-input" id="${escapeHtml(inputId)}" ${checked ? 'checked' : ''}>
+                    ${categoryChip(cat)}
+                </label>
+            `);
+            row.find('input').on('change', (e) => {
+                if (e.target.checked) categoryTarget.selected.add(cat.id);
+                else categoryTarget.selected.delete(cat.id);
+            });
+            $list.append(row);
+        });
+    }
+
+    $('#mediaCategoriesQuickForm').on('submit', async (e) => {
+        e.preventDefault();
+        const name = ($('#mediaCategoriesQuickName').val() || '').trim();
+        if (!name || !categoryTarget) return;
+        const created = await createCategory(name, $('#mediaCategoriesQuickColor').val());
+        if (created && categoryTarget) {
+            categoryTarget.selected.add(created.id);
+            $('#mediaCategoriesQuickName').val('');
+            renderMediaCategoriesList();
+        }
+    });
+
+    $('#mediaCategoriesSaveBtn').on('click', async () => {
+        if (!categoryTarget) return;
+        const { mediaType, media } = categoryTarget;
+        const ids = Array.from(categoryTarget.selected).filter((id) => categoryById.has(id));
+        const $btn = $('#mediaCategoriesSaveBtn').prop('disabled', true);
+        try {
+            const result = await libraryRequest(
+                'PUT',
+                `/categories/assign/${mediaType}/${encodeURIComponent(media.id)}`,
+                { category_ids: ids }
+            );
+            const saved = (result && result.category_ids) || ids;
+            if (saved.length) categoryAssignments[mediaType][media.id] = saved;
+            else delete categoryAssignments[mediaType][media.id];
+            mediaCategoriesModal.hide();
+            refreshCategoryDisplays();
+            showToast('Categorias atualizadas', 'success');
+            loadCategoryData();  // atualiza contagens e resumos de coleções/álbuns/pastas
+            if (currentTrail) reloadCurrentTrail();
+            if (trailsLoaded) loadTrails({ silent: true });
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            showToast(apiErrorMessage(error, 'Erro ao salvar categorias'), 'error');
+        } finally {
+            $btn.prop('disabled', false);
+        }
+    });
+
+    // --- Adicionar a uma trilha ---
+
+    function addToTrailMode() {
+        return $('input[name="addToTrailMode"]:checked').val() === 'transcription' ? 'transcription' : 'media';
+    }
+
+    async function openAddToTrailModal(mediaType, media, defaultMode = 'media') {
+        if (!media || !media.id) return;
+        trailTarget = { mediaType, media, trails: [], loaded: false };
+        const kind = mediaType === 'video' ? 'Vídeo' : 'Áudio';
+        $('#addToTrailTitle').text(`${kind}: ${media.title || media.name || media.id}`);
+        $(`input[name="addToTrailMode"][value="${defaultMode === 'transcription' ? 'transcription' : 'media'}"]`).prop('checked', true);
+        $('#addToTrailQuickName').val('');
+        $('#addToTrailList').html(`
+            <div class="text-center py-3">
+                <div class="spinner-border spinner-border-sm text-danger" role="status"><span class="visually-hidden">Carregando...</span></div>
+            </div>
+        `);
+        renderAddToTrailHint();
+        addToTrailModal.show();
+        const target = trailTarget;
+        try {
+            const trails = await libraryRequest(
+                'GET',
+                `/trails?media_type=${mediaType}&media_id=${encodeURIComponent(media.id)}`
+            );
+            if (trailTarget !== target) return;
+            target.trails = Array.isArray(trails) ? trails : [];
+            target.loaded = true;
+            renderAddToTrailList();
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            $('#addToTrailList').html('<p class="text-danger small mb-0">Não foi possível carregar as trilhas.</p>');
+        }
+    }
+
+    function renderAddToTrailHint() {
+        if (!trailTarget) return;
+        const mode = addToTrailMode();
+        const status = trailTarget.media.transcription_status;
+        let hint = '';
+        if (mode === 'transcription' && status !== 'ended') {
+            hint = 'Esta mídia ainda não tem transcrição pronta. O item fica indisponível na trilha até ser transcrito.';
+        } else if (mode === 'transcription') {
+            hint = 'O item abrirá o texto da transcrição.';
+        } else {
+            hint = 'O item tocará a mídia.';
+        }
+        $('#addToTrailModeHint').text(hint);
+    }
+
+    function renderAddToTrailList() {
+        renderAddToTrailHint();
+        const $list = $('#addToTrailList').empty();
+        if (!trailTarget || !trailTarget.loaded) return;
+        const mode = addToTrailMode();
+        if (!trailTarget.trails.length) {
+            $list.html('<p class="text-secondary small mb-0">Nenhuma trilha ainda. Crie uma abaixo.</p>');
+            return;
+        }
+        trailTarget.trails.forEach((trail) => {
+            const already = (trail.contains || []).includes(mode);
+            const n = trail.item_count || 0;
+            const row = $(`
+                <div class="list-group-item d-flex align-items-center gap-2 yd-add-trail-row">
+                    <span class="yd-trail-dot" style="--yd-trail-color: ${safeColor(trail.color)}" aria-hidden="true"></span>
+                    <div class="flex-grow-1 min-width-0">
+                        <div class="fw-semibold text-truncate" title="${escapeHtml(trail.name)}">${escapeHtml(trail.name)}</div>
+                        <div class="small text-secondary">${n} ite${n === 1 ? 'm' : 'ns'}</div>
+                    </div>
+                    ${already
+                        ? '<span class="badge yd-badge yd-badge--ready"><i class="bi bi-check-lg me-1"></i>Adicionado</span>'
+                        : '<button type="button" class="btn btn-sm btn-outline-danger js-add-to-trail"><i class="bi bi-plus-lg me-1"></i>Adicionar</button>'}
+                </div>
+            `);
+            row.find('.js-add-to-trail').on('click', (e) => {
+                $(e.currentTarget).prop('disabled', true);
+                addMediaToTrail(trail, mode);
+            });
+            $list.append(row);
+        });
+    }
+
+    $('input[name="addToTrailMode"]').on('change', renderAddToTrailList);
+
+    async function addMediaToTrail(trail, mode) {
+        if (!trailTarget) return;
+        const { mediaType, media } = trailTarget;
+        try {
+            await libraryRequest('POST', `/trails/${encodeURIComponent(trail.id)}/items`, {
+                media_type: mediaType,
+                media_id: media.id,
+                mode,
+            });
+            trail.contains = Array.from(new Set([...(trail.contains || []), mode]));
+            trail.item_count = (trail.item_count || 0) + 1;
+            showToast(`Adicionado à trilha "${trail.name}"`, 'success');
+            if (currentTrail && currentTrail.id === trail.id) reloadCurrentTrail();
+            if (trailsLoaded) loadTrails({ silent: true });
+        } catch (error) {
+            if (error.status === 409) {
+                trail.contains = Array.from(new Set([...(trail.contains || []), mode]));
+                showToast('Este item já está nesta trilha', 'info');
+            } else {
+                if (error.status === 401) authenticate();
+                showToast(apiErrorMessage(error, 'Erro ao adicionar à trilha'), 'error');
+            }
+        }
+        renderAddToTrailList();
+    }
+
+    $('#addToTrailQuickForm').on('submit', async (e) => {
+        e.preventDefault();
+        const name = ($('#addToTrailQuickName').val() || '').trim();
+        if (!name || !trailTarget) return;
+        try {
+            const trail = await libraryRequest('POST', '/trails', { name });
+            trail.contains = [];
+            trailTarget.trails.unshift(trail);
+            trailTarget.loaded = true;
+            $('#addToTrailQuickName').val('');
+            await addMediaToTrail(trail, addToTrailMode());
+        } catch (error) {
+            showToast(apiErrorMessage(error, 'Erro ao criar trilha'), 'error');
+        }
+    });
+
+    // --- Aba Trilhas ---
+
+    function showTrailsLibrary() {
+        currentTrail = null;
+        $('#trailDetailView').addClass('d-none');
+        $('#trailsLibraryView').removeClass('d-none');
+        renderTrailGrid();
+    }
+
+    function showTrailDetailView() {
+        $('#trailsLibraryView').addClass('d-none');
+        $('#trailDetailView').removeClass('d-none');
+    }
+
+    async function loadTrails(opts = {}) {
+        const { silent = false } = opts;
+        if (!authToken) {
+            await authenticate();
+            return;
+        }
+        try {
+            const trails = await libraryRequest('GET', '/trails');
+            currentTrails = Array.isArray(trails) ? trails : [];
+            trailsLoaded = true;
+            renderTrailGrid();
+        } catch (error) {
+            console.error('Error loading trails:', error);
+            if (error.status === 401) {
+                authenticate();
+                return;
+            }
+            if (!silent) {
+                showToast('Erro ao carregar trilhas', 'error');
+                $('#trailGrid').html(`
+                    <div class="yd-empty-state" style="grid-column: 1 / -1;">
+                        <i class="bi bi-exclamation-triangle yd-empty-state__icon"></i>
+                        <p class="yd-empty-state__title">Não foi possível carregar as trilhas</p>
+                    </div>
+                `);
+            }
+        }
+    }
+
+    function trailProgress(trail) {
+        const total = trail.item_count || 0;
+        const done = trail.completed_count || 0;
+        return { total, done, pct: total ? Math.round((done / total) * 100) : 0 };
+    }
+
+    function trailProgressHtml(trail) {
+        const { total, done, pct } = trailProgress(trail);
+        const label = total
+            ? `${done} de ${total} concluído${total === 1 ? '' : 's'} · ${pct}%`
+            : 'Nenhum item ainda';
+        return `
+            <div class="yd-trail-progress" title="${escapeHtml(label)}">
+                <div class="yd-trail-progress__bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Progresso da trilha">
+                    <span style="width: ${pct}%"></span>
+                </div>
+                <span class="yd-trail-progress__label">${escapeHtml(label)}</span>
+            </div>
+        `;
+    }
+
+    function trailMatchesSearch(trail, term) {
+        const names = (trail.categories || []).map((c) => (categoryById.get(c.id) || c).name);
+        return [trail.name, trail.description, ...names]
+            .some((value) => typeof value === 'string' && value.toLowerCase().includes(term));
+    }
+
+    function renderTrailGrid() {
+        const $grid = $('#trailGrid');
+        if (!$grid.length || !trailsLoaded) return;
+        $grid.empty();
+        const rawTerm = ($('#searchTrailsInput').val() || '').trim();
+        const term = rawTerm.toLowerCase();
+        const trails = term ? currentTrails.filter((t) => trailMatchesSearch(t, term)) : currentTrails;
+
+        if (!trails.length) {
+            if (term) {
+                $grid.html(`
+                    <div class="yd-empty-state" style="grid-column: 1 / -1;">
+                        <i class="bi bi-search yd-empty-state__icon"></i>
+                        <p class="yd-empty-state__title">Nenhuma trilha para "${escapeHtml(rawTerm)}"</p>
+                        <p class="yd-empty-state__desc">A busca considera nome, descrição e categorias.</p>
+                    </div>
+                `);
+                return;
+            }
+            $grid.html(`
+                <div class="yd-empty-state" style="grid-column: 1 / -1;">
+                    <i class="bi bi-signpost-split yd-empty-state__icon"></i>
+                    <p class="yd-empty-state__title">Nenhuma trilha de estudo ainda</p>
+                    <p class="yd-empty-state__desc">Crie uma trilha e adicione vídeos, áudios e transcrições pelo botão <i class="bi bi-signpost-split"></i> nas outras abas.</p>
+                </div>
+            `);
+            return;
+        }
+
+        trails.forEach((trail) => {
+            const titleHtml = term ? highlightText(escapeHtml(trail.name || ''), escapeHtml(rawTerm)) : escapeHtml(trail.name || '');
+            const card = $(`
+                <button type="button" class="yd-trail-card" style="--yd-trail-color: ${safeColor(trail.color)}" data-id="${escapeHtml(trail.id)}">
+                    <span class="yd-trail-card__accent" aria-hidden="true"></span>
+                    <p class="yd-trail-card__eyebrow"><i class="bi bi-signpost-split me-1"></i>Trilha</p>
+                    <div class="yd-trail-card__title" title="${escapeHtml(trail.name || '')}">${titleHtml}</div>
+                    ${trail.description ? `<p class="yd-trail-card__desc">${escapeHtml(trail.description)}</p>` : ''}
+                    ${trailCategorySummaryHtml(trail, 3)}
+                    ${trailProgressHtml(trail)}
+                </button>
+            `);
+            card.on('click', () => openTrail(trail.id));
+            $grid.append(card);
+        });
+    }
+
+    async function openTrail(trailId) {
+        try {
+            const trail = await libraryRequest('GET', `/trails/${encodeURIComponent(trailId)}`);
+            currentTrail = trail;
+            syncTrailSummary(trail);
+            renderTrailDetail();
+            showTrailDetailView();
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            showToast(apiErrorMessage(error, 'Erro ao abrir trilha'), 'error');
+        }
+    }
+
+    async function reloadCurrentTrail() {
+        if (!currentTrail) return;
+        const id = currentTrail.id;
+        try {
+            const trail = await libraryRequest('GET', `/trails/${encodeURIComponent(id)}`);
+            if (!currentTrail || currentTrail.id !== id) return;
+            currentTrail = trail;
+            syncTrailSummary(trail);
+            renderTrailDetail();
+        } catch (error) {
+            if (error.status === 404) {
+                showToast('Esta trilha não existe mais', 'warning');
+                showTrailsLibrary();
+                loadTrails({ silent: true });
+            }
+        }
+    }
+
+    /** Mantém o card da biblioteca em dia com o detalhe aberto. */
+    function syncTrailSummary(trail) {
+        const { items, ...summary } = trail;
+        const idx = currentTrails.findIndex((t) => t.id === trail.id);
+        if (idx >= 0) currentTrails[idx] = { ...currentTrails[idx], ...summary };
+        else currentTrails.unshift(summary);
+    }
+
+    function trailItemTitle(item) {
+        if (!item.media) return 'Mídia removida';
+        return item.media.title || item.media.name || item.media_id;
+    }
+
+    function trailItemType(item) {
+        if (item.mode === 'transcription') {
+            return { label: 'Transcrição', icon: 'bi-file-text', cls: 'transcription' };
+        }
+        if (item.media_type === 'video') {
+            return { label: 'Vídeo', icon: 'bi-camera-video', cls: 'video' };
+        }
+        return { label: 'Áudio', icon: 'bi-music-note-beamed', cls: 'audio' };
+    }
+
+    /** Pode abrir agora? Devolve { ok, reason }. */
+    function trailItemState(item) {
+        const media = item.media;
+        if (!media) return { ok: false, reason: 'Mídia removida' };
+        if (item.mode === 'transcription') {
+            if (item.available) return { ok: true, reason: '' };
+            const st = media.transcription_status;
+            if (st === 'started' || st === 'queued') return { ok: false, reason: 'Transcrevendo…' };
+            return { ok: false, reason: 'Transcrição indisponível' };
+        }
+        if (media.download_status && media.download_status !== 'ready') {
+            return { ok: false, reason: 'Download pendente' };
+        }
+        return { ok: true, reason: '' };
+    }
+
+    function openTrailItem(item) {
+        const state = trailItemState(item);
+        if (!state.ok) {
+            showToast(state.reason, 'warning');
+            return;
+        }
+        const media = item.media;
+        if (item.mode === 'transcription') {
+            viewTranscription(media.id, media.title || media.name);
+        } else if (item.media_type === 'video') {
+            playFromTranscriptionItem({ ...media, mediaType: 'video' });
+        } else {
+            playAudio(media);
+        }
+    }
+
+    function renderTrailDetail() {
+        const trail = currentTrail;
+        const $root = $('#trailDetail');
+        if (!trail) {
+            $root.empty();
+            return;
+        }
+        const items = (trail.items || []).slice().sort((a, b) => (a.position || 0) - (b.position || 0));
+        trail.items = items;
+        const nextItem = items.find((it) => !it.completed && trailItemState(it).ok);
+
+        const hero = $(`
+            <div class="yd-trail-hero card mb-3" style="--yd-trail-color: ${safeColor(trail.color)}">
+                <div class="card-body">
+                    <p class="yd-trail-card__eyebrow mb-1"><i class="bi bi-signpost-split me-1"></i>Trilha de estudo</p>
+                    <h3 class="yd-trail-hero__title mb-1">${escapeHtml(trail.name || '')}</h3>
+                    ${trail.description ? `<p class="yd-trail-hero__desc">${escapeHtml(trail.description)}</p>` : ''}
+                    ${trailCategorySummaryHtml(trail, 12, 'mb-3')}
+                    ${trailProgressHtml({ ...trail, item_count: items.length, completed_count: items.filter((i) => i.completed).length })}
+                    <div class="d-flex flex-wrap gap-2 mt-3">
+                        <button type="button" class="btn btn-danger js-trail-continue" ${nextItem ? '' : 'disabled'}>
+                            <i class="bi bi-play-fill me-1"></i>${items.some((i) => i.completed) ? 'Continuar' : 'Começar'}
+                        </button>
+                        <button type="button" class="btn btn-outline-secondary js-trail-edit">
+                            <i class="bi bi-pencil me-1"></i>Editar
+                        </button>
+                        <button type="button" class="btn btn-outline-danger js-trail-delete">
+                            <i class="bi bi-trash me-1"></i>Excluir trilha
+                        </button>
+                    </div>
+                </div>
+            </div>
+        `);
+        hero.find('.js-trail-continue').on('click', () => {
+            if (nextItem) openTrailItem(nextItem);
+        });
+        hero.find('.js-trail-edit').on('click', () => openTrailModal(trail));
+        armConfirmButton(hero.find('.js-trail-delete'), () => deleteTrail(trail));
+
+        const listCard = $('<div class="card"></div>');
+        const list = $('<div class="list-group list-group-flush" id="trailItemList"></div>');
+        if (!items.length) {
+            list.html(`
+                <div class="yd-empty-state">
+                    <i class="bi bi-signpost-split yd-empty-state__icon"></i>
+                    <p class="yd-empty-state__title">Esta trilha ainda não tem itens</p>
+                    <p class="yd-empty-state__desc">Use o botão <i class="bi bi-signpost-split"></i> em qualquer áudio, vídeo, faixa de álbum, episódio ou transcrição para adicioná-lo aqui.</p>
+                </div>
+            `);
+        }
+        items.forEach((item, index) => {
+            list.append(buildTrailItemRow(item, index, items.length));
+        });
+        listCard.append(list);
+        $root.empty().append(hero, listCard);
+    }
+
+    function buildTrailItemRow(item, index, total) {
+        const type = trailItemType(item);
+        const state = trailItemState(item);
+        const media = item.media;
+        const sub = [];
+        if (media && media.duration) sub.push(`<span><i class="bi bi-clock me-1"></i>${formatDuration(media.duration)}</span>`);
+        if (media && media.folder_name) sub.push(`<span><i class="bi bi-collection me-1"></i>${escapeHtml(media.folder_name)}</span>`);
+        if (item.completed && item.completed_at) sub.push(`<span><i class="bi bi-check2-circle me-1"></i>Concluído em ${escapeHtml(formatDate(item.completed_at))}</span>`);
+        const extras = media && item.mode === 'media'
+            ? `${playCountBadge(item.media_type, media)}${item.media_type === 'video' ? watchProgressHtml(media) : ''}`
+            : '';
+        const reasonBadge = state.ok ? '' : `<span class="yd-badge yd-badge--pending">${escapeHtml(state.reason)}</span>`;
+        const openLabel = item.mode === 'transcription' ? 'Ler transcrição' : 'Reproduzir';
+        const openIcon = item.mode === 'transcription' ? 'bi-book' : 'bi-play-fill';
+
+        const row = $(`
+            <div class="yd-trail-item ${item.completed ? 'is-done' : ''} ${state.ok ? '' : 'is-unavailable'}" data-id="${escapeHtml(item.id)}">
+                <input type="checkbox" class="form-check-input yd-trail-item__check" ${item.completed ? 'checked' : ''}
+                       title="${item.completed ? 'Desmarcar concluído' : 'Marcar como concluído'}" aria-label="Concluído">
+                <span class="yd-trail-item__num">${index + 1}</span>
+                <span class="yd-trail-item__type yd-trail-item__type--${type.cls}" title="${type.label}">
+                    <i class="bi ${type.icon}"></i><span class="d-none d-sm-inline ms-1">${type.label}</span>
+                </span>
+                <div class="yd-trail-item__meta">
+                    <span class="yd-trail-item__title" title="${escapeHtml(trailItemTitle(item))}">${escapeHtml(trailItemTitle(item))}</span>
+                    <div class="yd-trail-item__sub">${sub.join('')}${extras}${reasonBadge}</div>
+                    ${media ? mediaCategoryChipsHtml(item.media_type, media.id) : ''}
+                    <div class="yd-trail-item__note" ${item.note ? '' : 'hidden'}><i class="bi bi-journal-text me-1"></i><span class="js-note-text">${escapeHtml(item.note || '')}</span></div>
+                    <div class="yd-trail-item__note-editor" hidden>
+                        <textarea class="form-control form-control-sm" rows="3" maxlength="2000" placeholder="Anotações sobre este item...">${escapeHtml(item.note || '')}</textarea>
+                        <div class="d-flex gap-2 mt-2">
+                            <button type="button" class="btn btn-sm btn-danger js-note-save">Salvar nota</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary js-note-cancel">Cancelar</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="yd-action-group">
+                    <button type="button" class="btn btn-sm btn-danger yd-action-btn js-trail-open" ${state.ok ? '' : 'disabled'} title="${openLabel}" aria-label="${openLabel}">
+                        <i class="bi ${openIcon}"></i>
+                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary yd-action-btn js-trail-note" title="Anotação" aria-label="Anotação">
+                        <i class="bi bi-journal-text"></i>
+                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary yd-action-btn js-trail-up" ${index === 0 ? 'disabled' : ''} title="Subir" aria-label="Subir">
+                        <i class="bi bi-arrow-up"></i>
+                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary yd-action-btn js-trail-down" ${index === total - 1 ? 'disabled' : ''} title="Descer" aria-label="Descer">
+                        <i class="bi bi-arrow-down"></i>
+                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-danger yd-action-btn js-trail-remove" title="Remover da trilha" aria-label="Remover da trilha">
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                </div>
+            </div>
+        `);
+
+        row.find('.yd-trail-item__check').on('change', (e) => setTrailItemCompleted(item, e.target.checked));
+        row.find('.js-trail-open').on('click', () => openTrailItem(item));
+        row.find('.yd-trail-item__title').on('click', () => openTrailItem(item));
+        row.find('.js-trail-up').on('click', () => moveTrailItem(index, -1));
+        row.find('.js-trail-down').on('click', () => moveTrailItem(index, 1));
+        armConfirmButton(row.find('.js-trail-remove'), () => removeTrailItem(item));
+
+        const $editor = row.find('.yd-trail-item__note-editor');
+        row.find('.js-trail-note').on('click', () => {
+            const opening = $editor.prop('hidden');
+            $editor.prop('hidden', !opening);
+            if (opening) $editor.find('textarea').trigger('focus');
+        });
+        row.find('.js-note-cancel').on('click', () => {
+            $editor.find('textarea').val(item.note || '');
+            $editor.prop('hidden', true);
+        });
+        row.find('.js-note-save').on('click', () => {
+            const value = ($editor.find('textarea').val() || '').trim();
+            saveTrailItemNote(item, value || null);
+        });
+        return row;
+    }
+
+    async function updateTrailItem(item, changes, errorMessage) {
+        if (!currentTrail) return;
+        try {
+            const updated = await libraryRequest(
+                'PUT',
+                `/trails/${encodeURIComponent(currentTrail.id)}/items/${encodeURIComponent(item.id)}`,
+                changes
+            );
+            Object.assign(item, updated);
+            currentTrail.completed_count = (currentTrail.items || []).filter((i) => i.completed).length;
+            syncTrailSummary(currentTrail);
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            showToast(apiErrorMessage(error, errorMessage), 'error');
+        }
+        renderTrailDetail();
+    }
+
+    function setTrailItemCompleted(item, completed) {
+        return updateTrailItem(item, { completed }, 'Erro ao atualizar item');
+    }
+
+    function saveTrailItemNote(item, note) {
+        return updateTrailItem(item, { note }, 'Erro ao salvar anotação');
+    }
+
+    async function moveTrailItem(index, delta) {
+        if (!currentTrail) return;
+        const previous = currentTrail.items.slice();
+        const items = previous.slice();
+        const target = index + delta;
+        if (target < 0 || target >= items.length) return;
+        [items[index], items[target]] = [items[target], items[index]];
+        currentTrail.items = items.map((it, i) => ({ ...it, position: i }));
+        renderTrailDetail();
+        try {
+            const trail = await libraryRequest('PUT', `/trails/${encodeURIComponent(currentTrail.id)}/order`, {
+                item_ids: items.map((it) => it.id),
+            });
+            currentTrail = trail;
+            syncTrailSummary(trail);
+            renderTrailDetail();
+        } catch (error) {
+            currentTrail.items = previous;
+            renderTrailDetail();
+            showToast(apiErrorMessage(error, 'Erro ao reordenar a trilha'), 'error');
+            reloadCurrentTrail();
+        }
+    }
+
+    async function removeTrailItem(item) {
+        if (!currentTrail) return;
+        try {
+            await libraryRequest(
+                'DELETE',
+                `/trails/${encodeURIComponent(currentTrail.id)}/items/${encodeURIComponent(item.id)}`
+            );
+            showToast('Item removido da trilha', 'success');
+        } catch (error) {
+            showToast(apiErrorMessage(error, 'Erro ao remover item'), 'error');
+        }
+        reloadCurrentTrail();
+    }
+
+    async function deleteTrail(trail) {
+        try {
+            await libraryRequest('DELETE', `/trails/${encodeURIComponent(trail.id)}`);
+            currentTrails = currentTrails.filter((t) => t.id !== trail.id);
+            showToast(`Trilha "${trail.name}" excluída`, 'success');
+            showTrailsLibrary();
+        } catch (error) {
+            showToast(apiErrorMessage(error, 'Erro ao excluir trilha'), 'error');
+        }
+    }
+
+    function openTrailModal(trail = null) {
+        editingTrailId = trail ? trail.id : null;
+        $('#trailModalLabelText').text(trail ? 'Editar trilha' : 'Nova trilha');
+        $('#trailName').val(trail ? trail.name : '');
+        $('#trailDescription').val(trail ? (trail.description || '') : '');
+        $('#trailColor').val(trail ? safeColor(trail.color) : '#E63946');
+        trailModal.show();
+        setTimeout(() => $('#trailName').trigger('focus'), 250);
+    }
+
+    async function saveTrail() {
+        const name = ($('#trailName').val() || '').trim();
+        if (!name) {
+            showToast('Informe o nome da trilha', 'warning');
+            return;
+        }
+        const body = {
+            name,
+            description: ($('#trailDescription').val() || '').trim() || null,
+            color: safeColor($('#trailColor').val()),
+        };
+        const $btn = $('#saveTrailBtn').prop('disabled', true);
+        try {
+            if (editingTrailId) {
+                const trail = await libraryRequest('PUT', `/trails/${encodeURIComponent(editingTrailId)}`, body);
+                if (currentTrail && currentTrail.id === trail.id) currentTrail = trail;
+                syncTrailSummary(trail);
+                renderTrailDetail();
+                showToast('Trilha atualizada', 'success');
+            } else {
+                const trail = await libraryRequest('POST', '/trails', body);
+                trailsLoaded = true;
+                syncTrailSummary(trail);
+                currentTrail = trail;
+                renderTrailDetail();
+                showTrailDetailView();
+                showToast('Trilha criada', 'success');
+            }
+            trailModal.hide();
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            showToast(apiErrorMessage(error, 'Erro ao salvar trilha'), 'error');
+        } finally {
+            $btn.prop('disabled', false);
+        }
+    }
+
+    $('#trailForm').on('submit', (e) => {
+        e.preventDefault();
+        saveTrail();
+    });
+    $('#saveTrailBtn').on('click', saveTrail);
+    $('#createTrailBtn').on('click', () => openTrailModal());
+    $('#trailBackBtn').on('click', () => {
+        showTrailsLibrary();
+        loadTrails({ silent: true });
+    });
+    $('#refreshTrailsBtn').on('click', () => {
+        loadTrails();
+        if (currentTrail) reloadCurrentTrail();
+    });
+    let trailSearchTimeout;
+    $('#searchTrailsInput').on('input', function() {
+        clearTimeout(trailSearchTimeout);
+        syncClearButton(this);
+        trailSearchTimeout = setTimeout(renderTrailGrid, 200);
+    });
+    $('#manageCategoriesAudioBtn, #manageCategoriesVideoBtn, #trailsManageCategoriesBtn')
+        .on('click', openCategoriesManager);
+    $('#audioCategoryFilter').on('change', () => {
+        filterList(currentAudios, $('#searchAudioInput').val() || '', renderAudioList);
+    });
+    $('#videoCategoryFilter').on('change', () => {
+        if (collectionOpenOnVideos) showVideosLibraryView();
+        renderVideoList(currentVideos, $('#searchVideoInput').val() || '');
+    });
 
     // ========================================
     // Event Listeners
@@ -5175,6 +6278,9 @@ $(document).ready(function() {
         if (target !== '#transcription-pane') {
             stopTranscriptionStatusPoller();
         }
+        if (target !== '#download-pane') {
+            loadCategoryData();  // resumos de categorias por coleção/álbum/pasta/trilha
+        }
         if (target === '#audio-pane') {
             loadAudioList();
         } else if (target === '#video-pane') {
@@ -5195,6 +6301,9 @@ $(document).ready(function() {
             loadFolders(currentFolderId);
         } else if (target === '#albums-pane') {
             loadAlbums();
+        } else if (target === '#trails-pane') {
+            loadTrails();
+            if (currentTrail) reloadCurrentTrail();
         }
     });
 

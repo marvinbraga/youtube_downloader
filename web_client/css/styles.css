@@ -2306,7 +2306,8 @@ audio::-webkit-media-controls-panel {
     display: none !important;
 }
 
-.yd-album-track__plays {
+.yd-album-track__plays,
+.yd-collection-episode__plays {
     flex-shrink: 0;
     font-size: 0.82rem;
     color: var(--yd-text-tertiary);

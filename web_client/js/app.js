@@ -1277,6 +1277,7 @@ $(document).ready(function() {
                         <div class="yd-collection-episode__meta">
                             <span class="yd-collection-episode__title" title="${escapeHtml(episodeTitle)}">${escapeHtml(episodeTitle)}</span>
                         </div>
+                        ${playCountBadge('video', video, 'yd-collection-episode__plays')}
                         <span class="yd-collection-episode__duration">${formatDuration(video.duration)}</span>
                         ${statusBadge}
                         <button type="button"

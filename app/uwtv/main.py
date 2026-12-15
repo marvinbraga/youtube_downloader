@@ -90,7 +90,7 @@ from app.db.database import (
     get_db_context,
     recompute_album_artists_from_tracks,
 )
-from app.db.models import Folder
+from app.db.models import Folder, Video
 from app.db.repositories import FolderRepository, AudioRepository, VideoRepository
 from app.uwtv.library_routes import router as library_router
 
@@ -2630,6 +2630,7 @@ async def create_folder(
                 description=folder_data.description,
                 color=folder_data.color,
                 icon=folder_data.icon,
+                kind=folder_data.kind,
             )
             created = await repo.create(folder)
             logger.success(f"Pasta criada: {created.id}")
@@ -2655,6 +2656,91 @@ async def list_root_folders(token_data: dict = Depends(verify_token)):
         logger.exception(f"Erro ao listar pastas raiz: {str(e)}")
         raise HTTPException(
             status_code=500, detail=f"Erro ao listar pastas raiz: {str(e)}"
+        )
+
+
+# Rotas estáticas de /folders precisam vir antes de /folders/{folder_id}:
+# o FastAPI casa na ordem de registro.
+@app.get("/folders/root/items")
+async def get_root_items(token_data: dict = Depends(verify_token)):
+    """Lista itens sem pasta (raiz)"""
+    try:
+        async with get_db_context() as session:
+            audio_repo = AudioRepository(session)
+            video_repo = VideoRepository(session)
+
+            audios = await audio_repo.get_by_folder(None)
+            videos = await video_repo.get_by_folder(None)
+
+            return {
+                "audios": [a.to_dict() for a in audios],
+                "videos": [v.to_dict() for v in videos],
+                "item_count": len(audios) + len(videos),
+            }
+
+    except Exception as e:
+        logger.exception(f"Erro ao listar itens raiz: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Erro ao listar itens raiz: {str(e)}"
+        )
+
+
+@app.put("/folders/bulk-move")
+async def bulk_move_items(
+    request: BulkMoveRequest, token_data: dict = Depends(verify_token)
+):
+    """Move múltiplos itens para uma pasta"""
+    try:
+        async with get_db_context() as session:
+            audio_repo = AudioRepository(session)
+            video_repo = VideoRepository(session)
+            folder_repo = FolderRepository(session)
+
+            # Verifica se a pasta destino existe
+            if request.folder_id:
+                folder = await folder_repo.get_by_id(request.folder_id)
+                if not folder:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Pasta não encontrada: {request.folder_id}",
+                    )
+
+            moved_audios = 0
+            moved_videos = 0
+
+            # Move os áudios
+            for audio_id in request.audio_ids:
+                audio = await audio_repo.get_by_id(audio_id)
+                if audio:
+                    await audio_repo.update_folder(audio_id, request.folder_id)
+                    moved_audios += 1
+
+            # Move os vídeos
+            for video_id in request.video_ids:
+                video = await video_repo.get_by_id(video_id)
+                if video:
+                    await _move_video_keeping_collection_order(
+                        video_repo, folder_repo, video, request.folder_id
+                    )
+                    moved_videos += 1
+
+            logger.info(
+                f"Movidos {moved_audios} áudios e {moved_videos} vídeos para pasta {request.folder_id}"
+            )
+
+            return {
+                "message": "Itens movidos com sucesso",
+                "moved_audios": moved_audios,
+                "moved_videos": moved_videos,
+                "folder_id": request.folder_id,
+            }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Erro ao mover itens em lote: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Erro ao mover itens em lote: {str(e)}"
         )
 
 
@@ -2942,7 +3028,13 @@ async def delete_folder(
 
                 videos = await video_repo.get_by_folder(folder_id)
                 for video in videos:
-                    await video_repo.update_folder(video.id, folder.parent_id)
+                    if (folder.kind or "folder") == "playlist":
+                        # Episódios de uma coleção excluída perdem a numeração.
+                        await video_repo.update(
+                            video.id, folder_id=folder.parent_id, track_number=None
+                        )
+                    else:
+                        await video_repo.update_folder(video.id, folder.parent_id)
 
             await repo.delete(folder_id)
             logger.info(f"Pasta excluída: {folder_id}")
@@ -2954,30 +3046,6 @@ async def delete_folder(
     except Exception as e:
         logger.exception(f"Erro ao excluir pasta: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Erro ao excluir pasta: {str(e)}")
-
-
-@app.get("/folders/root/items")
-async def get_root_items(token_data: dict = Depends(verify_token)):
-    """Lista itens sem pasta (raiz)"""
-    try:
-        async with get_db_context() as session:
-            audio_repo = AudioRepository(session)
-            video_repo = VideoRepository(session)
-
-            audios = await audio_repo.get_by_folder(None)
-            videos = await video_repo.get_by_folder(None)
-
-            return {
-                "audios": [a.to_dict() for a in audios],
-                "videos": [v.to_dict() for v in videos],
-                "item_count": len(audios) + len(videos),
-            }
-
-    except Exception as e:
-        logger.exception(f"Erro ao listar itens raiz: {str(e)}")
-        raise HTTPException(
-            status_code=500, detail=f"Erro ao listar itens raiz: {str(e)}"
-        )
 
 
 @app.put("/audio/{audio_id}/folder")
@@ -3023,6 +3091,40 @@ async def move_audio_to_folder(
         raise HTTPException(status_code=500, detail=f"Erro ao mover áudio: {str(e)}")
 
 
+async def _move_video_keeping_collection_order(
+    video_repo: VideoRepository,
+    folder_repo: FolderRepository,
+    video: Video,
+    target_folder_id: Optional[str],
+) -> None:
+    """Move a video; a collection (kind=playlist) keeps a 1..n episode order.
+
+    Entering a collection appends the video as the last episode. Leaving one
+    clears the video's track_number and renumbers the remaining episodes so
+    the list stays without gaps.
+    """
+    source_folder_id = video.folder_id
+    if source_folder_id == target_folder_id:
+        return
+
+    target = await folder_repo.get_by_id(target_folder_id) if target_folder_id else None
+    if target is not None and (target.kind or "folder") == "playlist":
+        episodes = await video_repo.get_by_folder(target_folder_id)
+        last = max((e.track_number or 0 for e in episodes), default=0)
+        await video_repo.update(
+            video.id, folder_id=target_folder_id, track_number=last + 1
+        )
+    else:
+        await video_repo.update(video.id, folder_id=target_folder_id, track_number=None)
+
+    source = await folder_repo.get_by_id(source_folder_id) if source_folder_id else None
+    if source is not None and (source.kind or "folder") == "playlist":
+        remaining = await video_repo.get_by_folder(source_folder_id)
+        for position, episode in enumerate(remaining, start=1):
+            if episode.track_number != position:
+                await video_repo.update(episode.id, track_number=position)
+
+
 @app.put("/video/{video_id}/folder")
 async def move_video_to_folder(
     video_id: str, request: MoveItemRequest, token_data: dict = Depends(verify_token)
@@ -3049,8 +3151,10 @@ async def move_video_to_folder(
                         detail=f"Pasta não encontrada: {request.folder_id}",
                     )
 
-            # Move o vídeo
-            await video_repo.update_folder(video_id, request.folder_id)
+            # Move o vídeo (coleções mantêm a ordem dos episódios)
+            await _move_video_keeping_collection_order(
+                video_repo, folder_repo, video, request.folder_id
+            )
             logger.info(f"Vídeo {video_id} movido para pasta {request.folder_id}")
 
             return {
@@ -3064,63 +3168,6 @@ async def move_video_to_folder(
     except Exception as e:
         logger.exception(f"Erro ao mover vídeo: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Erro ao mover vídeo: {str(e)}")
-
-
-@app.put("/folders/bulk-move")
-async def bulk_move_items(
-    request: BulkMoveRequest, token_data: dict = Depends(verify_token)
-):
-    """Move múltiplos itens para uma pasta"""
-    try:
-        async with get_db_context() as session:
-            audio_repo = AudioRepository(session)
-            video_repo = VideoRepository(session)
-            folder_repo = FolderRepository(session)
-
-            # Verifica se a pasta destino existe
-            if request.folder_id:
-                folder = await folder_repo.get_by_id(request.folder_id)
-                if not folder:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=f"Pasta não encontrada: {request.folder_id}",
-                    )
-
-            moved_audios = 0
-            moved_videos = 0
-
-            # Move os áudios
-            for audio_id in request.audio_ids:
-                audio = await audio_repo.get_by_id(audio_id)
-                if audio:
-                    await audio_repo.update_folder(audio_id, request.folder_id)
-                    moved_audios += 1
-
-            # Move os vídeos
-            for video_id in request.video_ids:
-                video = await video_repo.get_by_id(video_id)
-                if video:
-                    await video_repo.update_folder(video_id, request.folder_id)
-                    moved_videos += 1
-
-            logger.info(
-                f"Movidos {moved_audios} áudios e {moved_videos} vídeos para pasta {request.folder_id}"
-            )
-
-            return {
-                "message": "Itens movidos com sucesso",
-                "moved_audios": moved_audios,
-                "moved_videos": moved_videos,
-                "folder_id": request.folder_id,
-            }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(f"Erro ao mover itens em lote: {str(e)}")
-        raise HTTPException(
-            status_code=500, detail=f"Erro ao mover itens em lote: {str(e)}"
-        )
 
 
 # Estatísticas de reprodução ("mais ouvidos/assistidos")

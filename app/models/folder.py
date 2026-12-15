@@ -1,6 +1,6 @@
 # app/models/folder.py
 from datetime import datetime
-from typing import Optional, List
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -16,6 +16,11 @@ class FolderCreate(BaseModel):
         None, pattern=r"^#[0-9A-Fa-f]{6}$", description="Cor em hex (ex: #FF5733)"
     )
     icon: Optional[str] = Field(None, max_length=50, description="Ícone da pasta")
+    kind: Literal["folder", "playlist"] = Field(
+        "folder",
+        description="'folder' (pasta comum) ou 'playlist' (coleção de vídeos). "
+        "Álbuns só são criados pela importação de playlist.",
+    )
 
 
 class FolderUpdate(BaseModel):

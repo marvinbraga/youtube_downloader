@@ -215,7 +215,7 @@
                 <!-- Player: barra compartilhada com Álbuns (#albumPlayerBar, após #mainTabContent) -->
 
                 <!-- Audio Controls -->
-                <div class="d-flex gap-2 mb-3">
+                <div class="d-flex flex-wrap gap-2 mb-3 yd-list-toolbar">
                     <div class="input-group flex-grow-1 yd-search-group">
                         <span class="input-group-text"><i class="bi bi-search"></i></span>
                         <input type="text" class="form-control yd-search-input" id="searchAudioInput"
@@ -224,6 +224,19 @@
                             <i class="bi bi-x-lg"></i>
                         </button>
                     </div>
+                    <div class="input-group yd-album-sort">
+                        <span class="input-group-text" aria-hidden="true"><i class="bi bi-sort-down"></i></span>
+                        <select class="form-select" id="audioSort" aria-label="Ordenar áudios">
+                            <option value="default">Data de modificação</option>
+                            <option value="plays-desc">Mais ouvidos</option>
+                            <option value="recent-desc">Ouvidos recentemente</option>
+                            <option value="title-asc">Título (A–Z)</option>
+                            <option value="size-desc">Tamanho (maior)</option>
+                        </select>
+                    </div>
+                    <button class="btn btn-outline-secondary yd-most-played-btn" id="mostPlayedAudioBtn" title="Mais tocados">
+                        <i class="bi bi-bar-chart-line"></i>
+                    </button>
                     <button class="btn btn-outline-secondary" id="refreshAudioBtn" title="Atualizar lista">
                         <i class="bi bi-arrow-clockwise"></i>
                     </button>
@@ -269,7 +282,7 @@
 
                 <div id="videosLibraryView">
                     <!-- Video Controls -->
-                    <div class="d-flex gap-2 mb-3">
+                    <div class="d-flex flex-wrap gap-2 mb-3 yd-list-toolbar">
                         <div class="input-group flex-grow-1 yd-search-group">
                             <span class="input-group-text"><i class="bi bi-search"></i></span>
                             <input type="text" class="form-control yd-search-input" id="searchVideoInput"
@@ -278,6 +291,19 @@
                                 <i class="bi bi-x-lg"></i>
                             </button>
                         </div>
+                        <div class="input-group yd-album-sort">
+                            <span class="input-group-text" aria-hidden="true"><i class="bi bi-sort-down"></i></span>
+                            <select class="form-select" id="videoSort" aria-label="Ordenar vídeos">
+                                <option value="default">Data de modificação</option>
+                                <option value="plays-desc">Mais assistidos</option>
+                                <option value="recent-desc">Assistidos recentemente</option>
+                                <option value="title-asc">Título (A–Z)</option>
+                                <option value="size-desc">Tamanho (maior)</option>
+                            </select>
+                        </div>
+                        <button class="btn btn-outline-secondary yd-most-played-btn" id="mostPlayedVideoBtn" title="Mais tocados">
+                            <i class="bi bi-bar-chart-line"></i>
+                        </button>
                         <button class="btn btn-outline-secondary" id="refreshVideoBtn" title="Atualizar lista">
                             <i class="bi bi-arrow-clockwise"></i>
                         </button>
@@ -481,6 +507,8 @@
                             <span class="input-group-text" aria-hidden="true"><i class="bi bi-sort-down"></i></span>
                             <select class="form-select" id="albumTrackSort" aria-label="Ordenar faixas">
                                 <option value="track">Ordem da playlist</option>
+                                <option value="plays-desc">Mais ouvidas</option>
+                                <option value="recent-desc">Ouvidas recentemente</option>
                                 <option value="title-asc">Título (A–Z)</option>
                                 <option value="title-desc">Título (Z–A)</option>
                                 <option value="date-desc">Data de adição (mais recentes)</option>
@@ -703,6 +731,43 @@
                     <button type="button" class="btn btn-danger" id="confirmDeleteBtn">
                         <i class="bi bi-trash me-1"></i>Excluir
                     </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Most Played Modal -->
+    <div class="modal fade" id="mostPlayedModal" tabindex="-1" aria-labelledby="mostPlayedModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="mostPlayedModalLabel">
+                        <i class="bi bi-bar-chart-line text-danger me-2"></i>
+                        Mais tocados
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <ul class="nav nav-pills mb-3" role="tablist">
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link active" id="mostPlayedAudiosTab" data-bs-toggle="pill" data-bs-target="#mostPlayedAudiosPane" type="button" role="tab" aria-controls="mostPlayedAudiosPane" aria-selected="true">
+                                <i class="bi bi-music-note-beamed me-1"></i>Áudios
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link" id="mostPlayedVideosTab" data-bs-toggle="pill" data-bs-target="#mostPlayedVideosPane" type="button" role="tab" aria-controls="mostPlayedVideosPane" aria-selected="false">
+                                <i class="bi bi-camera-video me-1"></i>Vídeos
+                            </button>
+                        </li>
+                    </ul>
+                    <div class="tab-content">
+                        <div class="tab-pane fade show active" id="mostPlayedAudiosPane" role="tabpanel" aria-labelledby="mostPlayedAudiosTab" tabindex="0">
+                            <div class="list-group list-group-flush" id="mostPlayedAudiosList"></div>
+                        </div>
+                        <div class="tab-pane fade" id="mostPlayedVideosPane" role="tabpanel" aria-labelledby="mostPlayedVideosTab" tabindex="0">
+                            <div class="list-group list-group-flush" id="mostPlayedVideosList"></div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>

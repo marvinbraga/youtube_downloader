@@ -302,6 +302,265 @@ $(document).ready(function() {
     }
 
     // ========================================
+    // Play Count (mais ouvidos / mais assistidos)
+    // ========================================
+    // Uma reprodução conta quando a pessoa ouviu/assistiu pelo menos
+    // PLAY_COUNT_MIN_SECONDS, ou metade da mídia se ela for mais curta.
+    // O tempo é acumulado a partir do avanço real do currentTime: pular
+    // com a barra de busca não soma tempo.
+    const PLAY_COUNT_MIN_SECONDS = 30;
+    // timeupdate dispara a cada ~250 ms; deltas maiores indicam busca.
+    const PLAY_COUNT_MAX_TICK_SECONDS = 2.5;
+
+    function createPlayTracker(onCounted) {
+        let itemId = null;
+        let listened = 0;
+        let lastTime = null;
+        let counted = false;
+
+        return {
+            start(id) {
+                itemId = id || null;
+                listened = 0;
+                lastTime = null;
+                counted = false;
+            },
+            tick(media) {
+                if (!itemId || !media) return;
+                const cur = media.currentTime || 0;
+                const dur = media.duration;
+                const prev = lastTime;
+                lastTime = cur;
+                if (prev == null) return;
+
+                // Repetir faixa (loop nativo) volta ao início: nova reprodução.
+                if (counted && Number.isFinite(dur) && dur > 0
+                    && prev >= dur - 1.5 && cur < prev - 1) {
+                    listened = 0;
+                    counted = false;
+                    return;
+                }
+                if (counted || media.paused) return;
+
+                const delta = cur - prev;
+                if (delta > 0 && delta <= PLAY_COUNT_MAX_TICK_SECONDS) {
+                    listened += delta;
+                }
+                const threshold = Number.isFinite(dur) && dur > 0
+                    ? Math.min(PLAY_COUNT_MIN_SECONDS, dur * 0.5)
+                    : PLAY_COUNT_MIN_SECONDS;
+                if (listened >= threshold) {
+                    counted = true;
+                    onCounted(itemId);
+                }
+            },
+        };
+    }
+
+    const audioPlayTracker = createPlayTracker(id => reportPlay('audio', id));
+    const videoPlayTracker = createPlayTracker(id => reportPlay('video', id));
+
+    async function reportPlay(kind, id) {
+        if (!authToken || !id) return;
+        try {
+            const data = await $.ajax({
+                url: `${API_BASE_URL}/${kind}/${encodeURIComponent(id)}/played`,
+                method: 'POST',
+                headers: getAuthHeaders(),
+            });
+            applyPlayStats(kind, id, data || {});
+        } catch (error) {
+            // Contagem é secundária: nunca interrompe a reprodução.
+            console.warn(`Could not register ${kind} play:`, error);
+        }
+    }
+
+    /** Atualiza a contagem nas listas em memória e no DOM, sem re-renderizar. */
+    function applyPlayStats(kind, id, data) {
+        const count = Number(data.play_count);
+        if (!Number.isFinite(count)) return;
+        const ids = new Set([id, data.id].filter(Boolean));
+        const lists = kind === 'audio'
+            ? [
+                currentAudios,
+                renderedAudios,
+                currentAlbum && currentAlbum.tracks,
+                albumQueue,
+                playerQueueSource && playerQueueSource.tracks,
+                playerQueueSource && playerQueueSource.album && playerQueueSource.album.tracks,
+            ]
+            : [currentVideos, currentCollection && currentCollection.videos];
+        lists.forEach(list => {
+            (list || []).forEach(item => {
+                if (item && ids.has(item.id)) {
+                    item.play_count = count;
+                    item.last_played_at = data.last_played_at || null;
+                }
+            });
+        });
+        ids.forEach(itemId => {
+            $(`[data-play-count-for="${CSS.escape(String(itemId))}"]`).each(function() {
+                $(this).prop('hidden', count <= 0)
+                    .attr('title', playCountTitle(kind, count))
+                    .find('.yd-play-count__n').text(count);
+            });
+        });
+    }
+
+    function playCountTitle(kind, count) {
+        const verb = kind === 'video' ? 'Assistido' : 'Ouvido';
+        return `${verb} ${count} ${count === 1 ? 'vez' : 'vezes'}`;
+    }
+
+    /** Selo com a contagem; fica oculto (mas presente) enquanto for zero. */
+    function playCountBadge(kind, item, extraClass = '') {
+        const count = Number(item && item.play_count) || 0;
+        const id = escapeHtml(String((item && item.id) || ''));
+        return `<span class="yd-play-count ${extraClass}" data-play-count-for="${id}" title="${playCountTitle(kind, count)}" ${count > 0 ? '' : 'hidden'}><i class="bi bi-play-circle me-1"></i><span class="yd-play-count__n">${count}</span></span>`;
+    }
+
+    function comparePlayStats(a, b, mode) {
+        if (mode === 'plays-desc') {
+            const ac = Number(a && a.play_count) || 0;
+            const bc = Number(b && b.play_count) || 0;
+            if (ac !== bc) return bc - ac;
+        }
+        // 'recent-desc', e desempate de 'plays-desc': tocado mais recentemente primeiro.
+        const at = Date.parse(a && a.last_played_at);
+        const bt = Date.parse(b && b.last_played_at);
+        const aOk = Number.isFinite(at);
+        const bOk = Number.isFinite(bt);
+        if (aOk && bOk && at !== bt) return bt - at;
+        if (aOk !== bOk) return aOk ? -1 : 1;
+        return 0;
+    }
+
+    // Ordenação das listas das abas Áudio e Vídeo.
+    const AUDIO_SORT_KEY = 'yd-audio-sort';
+    const VIDEO_SORT_KEY = 'yd-video-sort';
+    const LIST_SORTS = new Set(['default', 'plays-desc', 'recent-desc', 'title-asc', 'size-desc']);
+
+    function listSortMode(selectId) {
+        const el = document.getElementById(selectId);
+        return el && LIST_SORTS.has(el.value) ? el.value : 'default';
+    }
+
+    function restoreListSort(selectId, storageKey) {
+        const el = document.getElementById(selectId);
+        if (!el) return;
+        let stored = null;
+        try {
+            stored = localStorage.getItem(storageKey);
+        } catch (e) {
+            stored = null;
+        }
+        if (stored && LIST_SORTS.has(stored)) el.value = stored;
+    }
+
+    function persistListSort(storageKey, mode) {
+        if (!LIST_SORTS.has(mode)) return;
+        try {
+            localStorage.setItem(storageKey, mode);
+        } catch (e) {
+            /* storage unavailable */
+        }
+    }
+
+    /** 'default' mantém a ordem do servidor (modificação mais recente primeiro). */
+    function sortMediaList(items, mode) {
+        const list = (items || []).slice();
+        if (mode === 'default' || !LIST_SORTS.has(mode)) return list;
+        return list.sort((a, b) => compareAlbumTracks(a, b, mode));
+    }
+
+    const MOST_PLAYED_LIMIT = 20;
+
+    async function openMostPlayedModal(kind) {
+        if (!authToken) {
+            await authenticate();
+            return;
+        }
+        const tabId = kind === 'video' ? 'mostPlayedVideosTab' : 'mostPlayedAudiosTab';
+        bootstrap.Tab.getOrCreateInstance(document.getElementById(tabId)).show();
+        const loadingHtml = `
+            <div class="yd-empty-state">
+                <div class="spinner-border text-danger mb-3" role="status">
+                    <span class="visually-hidden">Carregando...</span>
+                </div>
+            </div>`;
+        $('#mostPlayedAudiosList, #mostPlayedVideosList').html(loadingHtml);
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('mostPlayedModal')).show();
+
+        try {
+            const data = await $.ajax({
+                url: `${API_BASE_URL}/stats/most-played?limit=${MOST_PLAYED_LIMIT}`,
+                method: 'GET',
+                headers: getAuthHeaders(),
+            });
+            renderMostPlayedList($('#mostPlayedAudiosList'), 'audio', (data && data.audios) || []);
+            renderMostPlayedList($('#mostPlayedVideosList'), 'video', (data && data.videos) || []);
+        } catch (error) {
+            console.error('Error loading most played:', error);
+            if (error.status === 401) {
+                authenticate();
+                return;
+            }
+            const errorHtml = `
+                <div class="yd-empty-state">
+                    <i class="bi bi-exclamation-triangle yd-empty-state__icon"></i>
+                    <p class="yd-empty-state__title">Não foi possível carregar</p>
+                </div>`;
+            $('#mostPlayedAudiosList, #mostPlayedVideosList').html(errorHtml);
+        }
+    }
+
+    function renderMostPlayedList(container, kind, items) {
+        container.empty();
+        if (!items.length) {
+            const what = kind === 'video' ? 'vídeo foi assistido' : 'áudio foi ouvido';
+            container.html(`
+                <div class="yd-empty-state">
+                    <i class="bi bi-bar-chart-line yd-empty-state__icon"></i>
+                    <p class="yd-empty-state__title">Nenhum ${what} ainda</p>
+                    <p class="yd-empty-state__desc">Conta a partir de ${PLAY_COUNT_MIN_SECONDS} segundos de reprodução.</p>
+                </div>`);
+            return;
+        }
+        items.forEach((item, index) => {
+            const count = Number(item.play_count) || 0;
+            const title = item.title || item.name || '';
+            const subtitle = kind === 'video' ? (item.folder_name || '') : (item.artist || '');
+            const ready = item.download_status === 'ready';
+            const row = $(`
+                <button type="button" class="list-group-item list-group-item-action yd-most-played-item" ${ready ? '' : 'disabled'}>
+                    <span class="yd-most-played-item__rank">${index + 1}</span>
+                    <span class="yd-most-played-item__meta">
+                        <span class="yd-most-played-item__title text-truncate" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
+                        <span class="yd-most-played-item__sub text-truncate">
+                            ${subtitle ? `${escapeHtml(subtitle)} · ` : ''}última vez em ${escapeHtml(formatDate(item.last_played_at))}
+                        </span>
+                    </span>
+                    <span class="yd-most-played-item__count" title="${playCountTitle(kind, count)}">
+                        <i class="bi bi-play-circle me-1"></i>${count}
+                    </span>
+                </button>
+            `);
+            if (ready) {
+                row.on('click', () => {
+                    bootstrap.Modal.getOrCreateInstance(document.getElementById('mostPlayedModal')).hide();
+                    if (kind === 'video') {
+                        switchToVideosTab();
+                        playVideo(item);
+                    } else {
+                        playAudio(item);
+                    }
+                });
+            }
+            container.append(row);
+        });
+    }
+
+    // ========================================
     // Audio Functions
     // ========================================
     function excludeAlbumTracks(audios, albums) {
@@ -352,7 +611,8 @@ $(document).ready(function() {
     function renderAudioList(audios, searchTerm = '') {
         const container = $('#audioList');
         container.empty();
-        renderedAudios = audios || [];
+        audios = sortMediaList(audios, listSortMode('audioSort'));
+        renderedAudios = audios;
 
         if (audios.length === 0) {
             if (searchTerm) {
@@ -398,7 +658,8 @@ $(document).ready(function() {
                             <h6 class="yd-media-title text-truncate">${highlightText(audio.title || audio.name, searchTerm)}</h6>
                             <div class="yd-media-meta">
                                 <span class="me-3"><i class="bi bi-hdd me-1"></i>${formatFileSize(audio.filesize)}</span>
-                                <span><i class="bi bi-calendar me-1"></i>${formatDate(audio.modified_date)}</span>
+                                <span class="me-3"><i class="bi bi-calendar me-1"></i>${formatDate(audio.modified_date)}</span>
+                                ${playCountBadge('audio', audio)}
                             </div>
                             <div class="yd-media-path text-truncate font-monospace mt-1" title="${escapeHtml(audio.path || '')}">
                                 <i class="bi bi-folder2-open me-1"></i><span class="yd-media-path__text">${escapeHtml(audio.path || '(sem caminho registrado)')}</span>
@@ -651,7 +912,8 @@ $(document).ready(function() {
         if (hasAvulsos) {
             $avulsosSection.removeClass('d-none');
             $avulsosHeading.toggleClass('d-none', !hasCollections);
-            shownAvulsos.forEach((video) => appendVideoRow(container, video, term));
+            sortMediaList(shownAvulsos, listSortMode('videoSort'))
+                .forEach((video) => appendVideoRow(container, video, term));
         } else {
             $avulsosHeading.addClass('d-none');
             $avulsosSection.addClass('d-none');
@@ -676,7 +938,8 @@ $(document).ready(function() {
                         <div class="yd-media-meta">
                             <span class="me-3"><i class="bi bi-hdd me-1"></i>${formatFileSize(video.filesize)}</span>
                             <span class="me-3"><i class="bi bi-aspect-ratio me-1"></i>${video.resolution || '-'}</span>
-                            <span><i class="bi bi-clock me-1"></i>${formatDuration(video.duration)}</span>
+                            <span class="me-3"><i class="bi bi-clock me-1"></i>${formatDuration(video.duration)}</span>
+                            ${playCountBadge('video', video)}
                         </div>
                         <div class="yd-media-path text-truncate font-monospace mt-1" title="${escapeHtml(video.path || '')}">
                             <i class="bi bi-folder2-open me-1"></i><span class="yd-media-path__text">${escapeHtml(video.path || '(sem caminho registrado)')}</span>
@@ -761,6 +1024,7 @@ $(document).ready(function() {
             const url = URL.createObjectURL(blob);
 
             videoPlayer.src = url;
+            videoPlayTracker.start(video.id);
             videoPlayer.onloadeddata = () => {
                 $('#videoLoadingOverlay').removeClass('d-flex').addClass('d-none');
             };
@@ -2690,6 +2954,8 @@ $(document).ready(function() {
     const ALBUM_TRACK_SORT_KEY = 'yd-album-track-sort';
     const ALBUM_TRACK_SORTS = new Set([
         'track',
+        'plays-desc',
+        'recent-desc',
         'title-asc',
         'title-desc',
         'date-desc',
@@ -2745,6 +3011,9 @@ $(document).ready(function() {
             || String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
 
         if (mode === 'title-asc') return titleTie;
+        if (mode === 'plays-desc' || mode === 'recent-desc') {
+            return comparePlayStats(a, b, mode) || titleTie;
+        }
         if (mode === 'title-desc') {
             const flipped = compareAlbumText(albumTrackTitle(b), albumTrackTitle(a));
             return flipped || titleTie;
@@ -2897,6 +3166,7 @@ $(document).ready(function() {
                         <span class="yd-album-track__title" title="${escapeHtml(title)}">${titleHtml}</span>
                         <span class="yd-album-track__artist" title="${escapeHtml(artistName || 'Artista desconhecido')}">${artistHtml}</span>
                     </div>
+                    ${playCountBadge('audio', track, 'yd-album-track__plays')}
                     ${statusLabel}
                     <div class="yd-action-group">
                         <button type="button" class="btn btn-sm btn-outline-danger yd-action-btn album-track-play" ${readyTrack ? '' : 'disabled'} title="Tocar">
@@ -3056,6 +3326,7 @@ $(document).ready(function() {
         }
 
         audio.src = `${API_BASE_URL}/audio/stream/${track.id}?token=${authToken}`;
+        audioPlayTracker.start(track.id);
         applyAlbumVolume();
         syncAlbumLoopAttribute();
         audio.load();
@@ -3312,9 +3583,10 @@ $(document).ready(function() {
     }
 
     function onAlbumTimeUpdate() {
-        if (albumSeeking) return;
         const audio = document.getElementById('albumAudioPlayer');
         if (!audio) return;
+        audioPlayTracker.tick(audio);
+        if (albumSeeking) return;
         const cur = audio.currentTime || 0;
         const dur = audio.duration || 0;
         $('#albumCurrentTime').text(formatAlbumTime(cur));
@@ -4358,6 +4630,25 @@ $(document).ready(function() {
         showToast('Lista de vídeos atualizada', 'info');
     });
 
+    restoreListSort('audioSort', AUDIO_SORT_KEY);
+    $('#audioSort').on('change', function() {
+        const mode = LIST_SORTS.has(this.value) ? this.value : 'default';
+        this.value = mode;
+        persistListSort(AUDIO_SORT_KEY, mode);
+        filterList(currentAudios, $('#searchAudioInput').val() || '', renderAudioList);
+    });
+
+    restoreListSort('videoSort', VIDEO_SORT_KEY);
+    $('#videoSort').on('change', function() {
+        const mode = LIST_SORTS.has(this.value) ? this.value : 'default';
+        this.value = mode;
+        persistListSort(VIDEO_SORT_KEY, mode);
+        renderVideoList(currentVideos, $('#searchVideoInput').val() || '');
+    });
+
+    $('#mostPlayedAudioBtn').on('click', () => openMostPlayedModal('audio'));
+    $('#mostPlayedVideoBtn').on('click', () => openMostPlayedModal('video'));
+
     $('#collectionBackBtn').on('click', () => {
         showVideosLibraryView();
         const searchTerm = $('#searchVideoInput').val() || '';
@@ -4696,6 +4987,10 @@ $(document).ready(function() {
         albumAudioEl.addEventListener('play', () => setAlbumPlayIcon(true));
         albumAudioEl.addEventListener('pause', () => setAlbumPlayIcon(false));
         albumAudioEl.addEventListener('ended', onAlbumEnded);
+    }
+    const videoPlayerEl = document.getElementById('videoPlayer');
+    if (videoPlayerEl) {
+        videoPlayerEl.addEventListener('timeupdate', () => videoPlayTracker.tick(videoPlayerEl));
     }
     loadAlbumVolume();
     loadPlayerSpeed();

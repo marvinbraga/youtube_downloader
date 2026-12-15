@@ -2287,3 +2287,75 @@ audio::-webkit-media-controls-panel {
         width: 100%;
     }
 }
+
+/* ========================================
+   Play count (mais ouvidos / mais assistidos)
+   ======================================== */
+.yd-list-toolbar > .yd-search-group {
+    flex: 1 1 16rem;
+    min-width: 0;
+}
+
+.yd-play-count {
+    display: inline-flex;
+    align-items: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.yd-play-count[hidden] {
+    display: none !important;
+}
+
+.yd-album-track__plays {
+    flex-shrink: 0;
+    font-size: 0.82rem;
+    color: var(--yd-text-tertiary);
+}
+
+.yd-most-played-item {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    text-align: left;
+}
+
+.yd-most-played-item__rank {
+    width: 2rem;
+    flex-shrink: 0;
+    text-align: center;
+    font-weight: 600;
+    color: var(--yd-text-tertiary);
+    font-variant-numeric: tabular-nums;
+}
+
+.yd-most-played-item:nth-child(-n+3) .yd-most-played-item__rank {
+    color: var(--yd-accent-primary);
+}
+
+.yd-most-played-item__meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+}
+
+.yd-most-played-item__title {
+    color: var(--yd-text-primary);
+    line-height: 1.3;
+}
+
+.yd-most-played-item__sub {
+    color: var(--yd-text-tertiary);
+    font-size: 0.8rem;
+    line-height: 1.25;
+}
+
+.yd-most-played-item__count {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--yd-text-secondary);
+}

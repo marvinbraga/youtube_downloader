@@ -73,6 +73,8 @@ from app.services.securities import (
     create_access_token,
     verify_token,
     verify_token_sync,
+    verify_stream_token,
+    validate_security_config,
     ACCESS_TOKEN_EXPIRE_MINUTES,
 )
 from app.services.transcription.service import TranscriptionService
@@ -96,6 +98,14 @@ from app.db.repositories import FolderRepository, AudioRepository, VideoReposito
 async def lifespan(app: FastAPI):
     """Gerencia o ciclo de vida da aplicação"""
     # Startup
+    # Validate security configuration first: SECRET_KEY is required (no public
+    # fallback) and AUTHORIZED_CLIENTS, when set, must be well-formed.
+    try:
+        validate_security_config()
+    except RuntimeError as exc:
+        logger.error(f"Invalid security configuration, cannot start: {exc}")
+        raise RuntimeError(f"Invalid security configuration: {exc}") from exc
+
     logger.info("Inicializando banco de dados SQLite...")
     await init_db()
 
@@ -1578,9 +1588,15 @@ async def get_video_download_status(
 
 @app.get("/video/stream/{video_id}")
 async def stream_downloaded_video(
-    video_id: str, token_data: dict = Depends(verify_token)
+    video_id: str, token_data: dict = Depends(verify_stream_token)
 ):
-    """Streaming de vídeo baixado (local) ou redirect para S3 presigned."""
+    """Streaming de vídeo baixado (local c/ HTTP Range) ou redirect para S3.
+
+    Auth obrigatória: header ``Authorization: Bearer`` (precedência) ou
+    ``?token=`` — permite ``<video src=...?token=...>`` com seek nativo.
+    401 se ausente, 403 se inválido. Arquivos locais saem via FileResponse
+    (``Accept-Ranges: bytes``; ``Range`` -> 206 + ``Content-Range``).
+    """
     try:
         logger.debug(f"Solicitado streaming do vídeo: {video_id}")
 
@@ -1630,8 +1646,13 @@ async def stream_downloaded_video(
         content_type = content_types.get(video_path.suffix.lower(), "video/mp4")
 
         logger.info(f"Iniciando streaming local do vídeo: {video_path}")
-        return StreamingResponse(
-            generate_video_stream(video_path), media_type=content_type
+        # FileResponse (Starlette >= 0.39) honra Range/If-Range: 206 parcial,
+        # 416 fora do arquivo. Disposition inline para tocar no navegador.
+        return FileResponse(
+            path=str(video_path),
+            media_type=content_type,
+            filename=video_path.name,
+            content_disposition_type="inline",
         )
 
     except HTTPException:
@@ -1843,16 +1864,15 @@ async def get_transcription(file_id: str, token_data: dict = Depends(verify_toke
 
 
 @app.get("/audio/stream/{audio_id}")
-async def stream_audio_file(audio_id: str, token: str = Query(None)):
-    """Servir áudio (local FileResponse) ou redirect para S3 presigned."""
-    try:
-        if token:
-            try:
-                verify_token_sync(token)
-            except Exception as e:
-                logger.warning(f"Token inválido: {str(e)}")
-                raise HTTPException(status_code=403, detail="Token inválido")
+async def stream_audio_file(
+    audio_id: str, token_data: dict = Depends(verify_stream_token)
+):
+    """Servir áudio (local FileResponse c/ Range) ou redirect para S3 presigned.
 
+    Auth obrigatória: header ``Authorization: Bearer`` ou ``?token=``
+    (401 se ausente, 403 se inválido).
+    """
+    try:
         logger.debug(f"Solicitado stream do áudio: {audio_id}")
 
         audio = await audio_manager.get_audio_info(audio_id)

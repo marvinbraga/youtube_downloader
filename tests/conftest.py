@@ -1,13 +1,27 @@
 import os
 
-import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
+# Must run BEFORE importing the app: ``app.services.securities`` reads these at
+# import time (after ``load_dotenv``, which never overrides existing vars), so
+# the suite never depends on ``.env``. ``test_client`` matches the sub returned
+# by the ``client`` fixture's ``verify_token`` override.
+os.environ.setdefault("SECRET_KEY", "test-secret-key-" + "0" * 48)
+os.environ.setdefault("AUTHORIZED_CLIENTS", "test_client:test_client_secret")
 
-import app.db.database as database
-from app.services.securities import verify_token
-from app.uwtv.main import app
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy.ext.asyncio import (  # noqa: E402
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool  # noqa: E402
+
+import app.db.database as database  # noqa: E402
+import app.services.securities as securities  # noqa: E402
+from app.services.securities import create_access_token, verify_token  # noqa: E402
+from app.uwtv.main import app  # noqa: E402
+
+STREAM_TEST_CLIENT_ID = "stream-test-client"
 
 
 @pytest.fixture(autouse=True)
@@ -61,3 +75,23 @@ def client():
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def raw_client():
+    """TestClient with the real auth dependencies (no overrides)."""
+    app.dependency_overrides.clear()
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def stream_token(monkeypatch) -> str:
+    """A valid JWT for a client registered only for the current test."""
+    monkeypatch.setitem(
+        securities.AUTHORIZED_CLIENTS,
+        STREAM_TEST_CLIENT_ID,
+        {"secret": "unused", "name": "Stream tests"},
+    )
+    return create_access_token({"sub": STREAM_TEST_CLIENT_ID})

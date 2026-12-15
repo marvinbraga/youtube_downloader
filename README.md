@@ -76,7 +76,8 @@ uv sync --extra dev
 Create a `.env` file at the project root:
 
 ```env
-JWT_SECRET=your_secret_key
+SECRET_KEY=your_secret_key       # REQUIRED — the app refuses to start without it (openssl rand -hex 32)
+# AUTHORIZED_CLIENTS=web:secret1,cli:secret2   # optional — see below
 GROQ_API_KEY=your_groq_key       # optional, for transcription
 OPENAI_API_KEY=your_openai_key   # optional, for transcription
 
@@ -86,6 +87,19 @@ YT_COOKIES_FILE=/path/to/youtube.txt     # alternative: file-based cookies
 INSTAGRAM_COOKIES_FROM_BROWSER=chrome    # for private Instagram content
 INSTAGRAM_COOKIES_FILE=/path/to/ig.txt
 ```
+
+**Authentication settings**
+
+- `SECRET_KEY` (required): JWT signing key. If it is missing or empty the
+  application aborts at startup with `Invalid security configuration`. Keys
+  shorter than 32 bytes are accepted but logged as a warning.
+- `AUTHORIZED_CLIENTS` (optional): comma-separated `client_id:client_secret`
+  pairs accepted by `POST /auth/token` (the secret may contain `:`; the split
+  is on the first one). When the variable is **absent**, the built-in client
+  `your_client_id` / `your_client_secret` used by the bundled web client is
+  accepted. When it is **set**, only the listed clients are accepted — include
+  the web client's pair if you still use it. A set-but-empty or malformed value
+  aborts startup.
 
 ## Running
 
@@ -366,11 +380,11 @@ There is no built-in migration tool. The recommended workflow is one of:
 | POST | `/auth/token` | Authentication (returns JWT) |
 | POST | `/audio/download` | Start audio download |
 | GET | `/audio/download-status/{id}` | Download status |
-| GET | `/audio/stream/{id}` | Audio stream |
+| GET | `/audio/stream/{id}` | Audio stream (token required: `Authorization: Bearer` or `?token=`; supports HTTP Range) |
 | GET | `/audio/list` | List downloaded audios |
 | DELETE | `/audio/{id}` | Delete audio |
 | POST | `/video/download` | Start video download |
-| GET | `/video/stream/{id}` | Video stream |
+| GET | `/video/stream/{id}` | Video stream (token required: `Authorization: Bearer` or `?token=`; supports HTTP Range) |
 | GET | `/video/list-downloads` | List downloaded videos |
 | DELETE | `/video/{id}` | Delete video |
 | POST | `/transcription/transcribe` | Transcribe audio |

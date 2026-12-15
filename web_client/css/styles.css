@@ -2863,3 +2863,29 @@ audio::-webkit-media-controls-panel {
         max-width: none;
     }
 }
+
+/* Descrição da coleção no cabeçalho (até 3 linhas) */
+.yd-collection-desc {
+    color: var(--bs-secondary-color);
+    white-space: pre-line;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+/* Celular: título do episódio na 1ª linha; duração, status e ações na 2ª */
+@media (max-width: 576px) {
+    .yd-collection-episode {
+        flex-wrap: wrap;
+        row-gap: 0.4rem;
+    }
+
+    .yd-collection-episode__meta {
+        flex-basis: calc(100% - 2.75rem);
+    }
+
+    .yd-collection-episode__lib {
+        margin-left: auto;
+    }
+}

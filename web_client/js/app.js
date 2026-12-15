@@ -59,6 +59,8 @@ $(document).ready(function() {
 
     // Video collection (kind=playlist) state — not Álbuns
     let currentCollection = null;
+    // Pastas kind=playlist (inclui coleções ainda vazias)
+    let videoCollectionFolders = [];
     let collectionOpenOnVideos = false;
     let pendingCollectionPlay = null;
 
@@ -968,12 +970,24 @@ $(document).ready(function() {
         }
 
         try {
-            const response = await $.ajax({
-                url: `${API_BASE_URL}/video/list-downloads`,
-                method: 'GET',
-                headers: getAuthHeaders()
-            });
+            const [response, folders] = await Promise.all([
+                $.ajax({
+                    url: `${API_BASE_URL}/video/list-downloads`,
+                    method: 'GET',
+                    headers: getAuthHeaders()
+                }),
+                // Coleções vazias não aparecem na lista de vídeos; uma falha
+                // aqui não deve impedir a lista de carregar.
+                $.ajax({
+                    url: `${API_BASE_URL}/folders?tree=false`,
+                    method: 'GET',
+                    headers: getAuthHeaders()
+                }).then((data) => data, () => null),
+            ]);
 
+            if (Array.isArray(folders)) {
+                videoCollectionFolders = folders.filter((f) => f && f.kind === 'playlist');
+            }
             currentVideos = response.videos || [];
             const searchTerm = $('#searchVideoInput').val() || '';
             renderVideoList(currentVideos, searchTerm);
@@ -1061,6 +1075,18 @@ $(document).ready(function() {
         const categoryFilter = $('#videoCategoryFilter').val() || '';
         videos = applyCategoryFilter('video', videos, categoryFilter);
         const { collections, avulsos } = partitionVideos(videos);
+        if (!categoryFilter) {
+            const present = new Set(collections.map((c) => c.id));
+            videoCollectionFolders.forEach((folder) => {
+                if (present.has(folder.id)) return;
+                collections.push({
+                    id: folder.id,
+                    name: folder.name || 'Coleção',
+                    cover_url: folder.cover_url || null,
+                    videos: [],
+                });
+            });
+        }
         let shownCollections = collections;
         let shownAvulsos = avulsos;
 
@@ -1136,11 +1162,11 @@ $(document).ready(function() {
                 const card = $(`
                     <button type="button" class="yd-collection-card"
                             data-id="${escapeHtml(col.id)}"
-                            aria-label="Coleção ${escapeHtml(col.name || '')}, ${videoCountLabel(n)}">
+                            aria-label="Coleção ${escapeHtml(col.name || '')}, ${n ? videoCountLabel(n) : 'vazia'}">
                         <div class="yd-collection-cover yd-collection-cover--card"></div>
                         <p class="yd-collection-card__eyebrow">Coleção</p>
                         <div class="yd-collection-card__title" title="${escapeHtml(col.name || '')}">${titleHtml}</div>
-                        <p class="yd-collection-card__meta">${videoCountLabel(n)}</p>
+                        <p class="yd-collection-card__meta">${n ? videoCountLabel(n) : 'Vazia'}</p>
                         ${folderCategorySummaryHtml(col.id, 2)}
                     </button>
                 `);
@@ -1512,11 +1538,19 @@ $(document).ready(function() {
                             <p class="text-uppercase small text-secondary mb-1">Coleção</p>
                             <h3 class="yd-collection-title text-truncate mb-1" title="${escapeHtml(title)}">${escapeHtml(title)}</h3>
                             <p class="text-secondary small mb-2">${escapeHtml(meta)}</p>
+                            ${folder.description ? `<p class="small mb-2 yd-collection-desc">${escapeHtml(folder.description)}</p>` : ''}
                             ${folderCategorySummaryHtml(folder.id, 10, 'justify-content-center justify-content-md-start mb-3')}
                             <div class="d-flex flex-wrap gap-2 justify-content-center justify-content-md-start">
                                 <button type="button" class="btn btn-danger js-collection-play" ${playDisabledAttrs}>
                                     <i class="bi bi-play-fill me-1"></i>Reproduzir
                                 </button>
+                                ${fromFolders ? '' : `
+                                <button type="button" class="btn btn-outline-secondary js-collection-edit">
+                                    <i class="bi bi-pencil me-1"></i>Editar
+                                </button>
+                                <button type="button" class="btn btn-outline-danger js-collection-delete" title="Excluir a coleção (os vídeos continuam na biblioteca)">
+                                    <i class="bi bi-trash me-1"></i>Excluir
+                                </button>`}
                             </div>
                         </div>
                     </div>
@@ -1530,6 +1564,8 @@ $(document).ready(function() {
         hero.find('.js-collection-play').on('click', () => {
             playCollectionEpisode(firstReadyCollectionVideo(videos), fromFolders);
         });
+        hero.find('.js-collection-edit').on('click', () => openCollectionModal(folder));
+        armConfirmButton(hero.find('.js-collection-delete'), () => deleteCollection(folder));
         $container.append(hero);
 
         const listCard = $('<div class="card"></div>');
@@ -1539,6 +1575,7 @@ $(document).ready(function() {
                 <div class="yd-empty-state">
                     <i class="bi bi-collection-play yd-empty-state__icon"></i>
                     <p class="yd-empty-state__title">Nenhum vídeo nesta coleção</p>
+                    <p class="yd-empty-state__desc">Use o botão <i class="bi bi-collection-play"></i> em qualquer vídeo para adicioná-lo aqui.</p>
                 </div>
             `);
         } else {
@@ -5168,6 +5205,19 @@ $(document).ready(function() {
             e.stopPropagation();
             openAddToTrailModal(mediaType, media, defaultMode);
         });
+        if (mediaType === 'video') {
+            const $collectionBtn = $(`
+                <button type="button" class="btn btn-sm btn-outline-secondary yd-action-btn js-media-collection" title="Adicionar à coleção" aria-label="Adicionar à coleção">
+                    <i class="bi bi-collection-play"></i>
+                </button>
+            `);
+            $row.find('.js-media-trail').first().after($collectionBtn);
+            $collectionBtn.on('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openAddToCollectionModal(media);
+            });
+        }
     }
 
     // --- Gerenciar categorias ---
@@ -5486,6 +5536,200 @@ $(document).ready(function() {
             await addMediaToTrail(trail, addToTrailMode());
         } catch (error) {
             showToast(apiErrorMessage(error, 'Erro ao criar trilha'), 'error');
+        }
+    });
+
+    // --- Coleções de vídeo: criar, editar, excluir, adicionar vídeos ---
+
+    const collectionModal = new bootstrap.Modal(document.getElementById('collectionModal'));
+    const addToCollectionModal = new bootstrap.Modal(document.getElementById('addToCollectionModal'));
+    let editingCollection = null;
+    let collectionTarget = null;
+
+    function openCollectionModal(folder = null) {
+        editingCollection = folder;
+        $('#collectionModalLabelText').text(folder ? 'Editar coleção' : 'Nova coleção');
+        $('#collectionName').val(folder ? (folder.name || '') : '');
+        $('#collectionDescription').val(folder ? (folder.description || '') : '');
+        $('#collectionModalHint').toggleClass('d-none', !!folder);
+        collectionModal.show();
+        setTimeout(() => $('#collectionName').trigger('focus'), 250);
+    }
+
+    function createCollection(name, description = null) {
+        return libraryRequest('POST', '/folders', { name, description, kind: 'playlist' });
+    }
+
+    async function saveCollection() {
+        const name = ($('#collectionName').val() || '').trim();
+        if (!name) {
+            showToast('Informe o nome da coleção', 'warning');
+            return;
+        }
+        const description = ($('#collectionDescription').val() || '').trim();
+        const $btn = $('#saveCollectionBtn').prop('disabled', true);
+        try {
+            if (editingCollection) {
+                await libraryRequest('PUT', `/folders/${encodeURIComponent(editingCollection.id)}`, {
+                    name,
+                    description,
+                });
+                collectionModal.hide();
+                showToast('Coleção atualizada', 'success');
+                await loadVideoList();
+            } else {
+                const folder = await createCollection(name, description || null);
+                collectionModal.hide();
+                showToast(`Coleção "${folder.name}" criada`, 'success');
+                await loadVideoList();
+                openCollectionById(folder.id, { mount: 'videos' });
+            }
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            showToast(apiErrorMessage(error, 'Erro ao salvar coleção'), 'error');
+        } finally {
+            $btn.prop('disabled', false);
+        }
+    }
+
+    async function deleteCollection(folder) {
+        try {
+            await libraryRequest('DELETE', `/folders/${encodeURIComponent(folder.id)}?force=true`);
+            showToast(`Coleção "${folder.name}" excluída. Os vídeos continuam em Avulsos.`, 'success');
+            if (currentCollection && currentCollection.folder && currentCollection.folder.id === folder.id) {
+                currentCollection = null;
+            }
+            showVideosLibraryView();
+            loadVideoList();
+            loadCategoryData();  // resumos por pasta mudam
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            showToast(apiErrorMessage(error, 'Erro ao excluir coleção'), 'error');
+        }
+    }
+
+    function collectionEpisodeCount(folderId) {
+        return (currentVideos || []).filter((v) => v.folder_id === folderId).length;
+    }
+
+    async function openAddToCollectionModal(video) {
+        if (!video || !video.id) return;
+        // A lista de vídeos tem a pasta mais recente do vídeo.
+        const fresh = (currentVideos || []).find((v) => v.id === video.id) || video;
+        collectionTarget = { video: fresh, folders: [], loaded: false };
+        $('#addToCollectionTitle').text(`Vídeo: ${fresh.title || fresh.name || fresh.id}`);
+        $('#addToCollectionQuickName').val('');
+        $('#addToCollectionList').html(`
+            <div class="text-center py-3">
+                <div class="spinner-border spinner-border-sm text-danger" role="status"><span class="visually-hidden">Carregando...</span></div>
+            </div>
+        `);
+        renderAddToCollectionHint();
+        addToCollectionModal.show();
+        const target = collectionTarget;
+        try {
+            const folders = await libraryRequest('GET', '/folders?tree=false');
+            if (collectionTarget !== target) return;
+            target.folders = (Array.isArray(folders) ? folders : []).filter((f) => f && f.kind === 'playlist');
+            videoCollectionFolders = target.folders;
+            target.loaded = true;
+            renderAddToCollectionList();
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            $('#addToCollectionList').html('<p class="text-danger small mb-0">Não foi possível carregar as coleções.</p>');
+        }
+    }
+
+    function renderAddToCollectionHint() {
+        if (!collectionTarget) return;
+        const v = collectionTarget.video;
+        const inCollection = v.folder_kind === 'playlist' && v.folder_id;
+        const where = escapeHtml(v.folder_name || '');
+        let hint;
+        if (inCollection) {
+            hint = `Está na coleção <strong>${where}</strong>. Escolha outra para mover o vídeo, ou tire-o da coleção.`;
+        } else if (v.folder_id) {
+            hint = `<i class="bi bi-exclamation-triangle text-warning me-1"></i>Está na pasta <strong>${where}</strong>. Um vídeo fica em um só lugar: ao entrar numa coleção, ele sai dessa pasta.`;
+        } else {
+            hint = 'O vídeo entra como último episódio da coleção.';
+        }
+        $('#addToCollectionHint').html(hint);
+        $('#removeFromCollectionBtn').toggleClass('d-none', !inCollection);
+    }
+
+    function renderAddToCollectionList() {
+        renderAddToCollectionHint();
+        const $list = $('#addToCollectionList').empty();
+        if (!collectionTarget || !collectionTarget.loaded) return;
+        const v = collectionTarget.video;
+        const inCollection = v.folder_kind === 'playlist' && v.folder_id;
+        if (!collectionTarget.folders.length) {
+            $list.html('<p class="text-secondary small mb-0">Nenhuma coleção ainda. Crie uma abaixo.</p>');
+            return;
+        }
+        collectionTarget.folders
+            .slice()
+            .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR', { sensitivity: 'base' }))
+            .forEach((folder) => {
+                const current = folder.id === v.folder_id;
+                const n = collectionEpisodeCount(folder.id);
+                const row = $(`
+                    <div class="list-group-item d-flex align-items-center gap-2">
+                        <i class="bi bi-collection-play text-secondary" aria-hidden="true"></i>
+                        <div class="flex-grow-1 min-width-0">
+                            <div class="fw-semibold text-truncate" title="${escapeHtml(folder.name || '')}">${escapeHtml(folder.name || 'Coleção')}</div>
+                            <div class="small text-secondary">${n ? videoCountLabel(n) : 'Vazia'}</div>
+                        </div>
+                        ${current
+                            ? '<span class="badge yd-badge yd-badge--ready"><i class="bi bi-check-lg me-1"></i>Está aqui</span>'
+                            : `<button type="button" class="btn btn-sm btn-outline-danger js-add-to-collection"><i class="bi bi-plus-lg me-1"></i>${inCollection ? 'Mover' : 'Adicionar'}</button>`}
+                    </div>
+                `);
+                row.find('.js-add-to-collection').on('click', (e) => {
+                    $(e.currentTarget).prop('disabled', true);
+                    moveVideoToCollection(folder);
+                });
+                $list.append(row);
+            });
+    }
+
+    async function moveVideoToCollection(folder) {
+        if (!collectionTarget) return;
+        const { video } = collectionTarget;
+        try {
+            await libraryRequest('PUT', `/video/${encodeURIComponent(video.id)}/folder`, {
+                folder_id: folder ? folder.id : null,
+            });
+            addToCollectionModal.hide();
+            showToast(folder ? `Adicionado à coleção "${folder.name}"` : 'Vídeo tirado da coleção', 'success');
+            await loadVideoList();  // também atualiza a coleção aberta
+            loadCategoryData();  // resumos por pasta mudam
+            if (currentFolderId) loadFolderItems(currentFolderId);
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            showToast(apiErrorMessage(error, 'Erro ao mover o vídeo'), 'error');
+            renderAddToCollectionList();
+        }
+    }
+
+    $('#createCollectionBtn').on('click', () => openCollectionModal());
+    $('#collectionForm').on('submit', (e) => {
+        e.preventDefault();
+        saveCollection();
+    });
+    $('#saveCollectionBtn').on('click', saveCollection);
+    $('#removeFromCollectionBtn').on('click', () => moveVideoToCollection(null));
+    $('#addToCollectionQuickForm').on('submit', async (e) => {
+        e.preventDefault();
+        const name = ($('#addToCollectionQuickName').val() || '').trim();
+        if (!name || !collectionTarget) return;
+        try {
+            const folder = await createCollection(name);
+            videoCollectionFolders = [...videoCollectionFolders, folder];
+            await moveVideoToCollection(folder);
+        } catch (error) {
+            if (error.status === 401) authenticate();
+            showToast(apiErrorMessage(error, 'Erro ao criar coleção'), 'error');
         }
     });
 

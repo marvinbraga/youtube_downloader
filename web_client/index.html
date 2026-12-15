@@ -336,6 +336,9 @@
                                 <option value="">Todas as categorias</option>
                             </select>
                         </div>
+                        <button class="btn btn-outline-danger" id="createCollectionBtn" title="Nova coleção">
+                            <i class="bi bi-plus-lg"></i><span class="d-none d-lg-inline ms-1">Nova coleção</span>
+                        </button>
                         <button class="btn btn-outline-secondary" id="manageCategoriesVideoBtn" title="Gerenciar categorias">
                             <i class="bi bi-tags"></i>
                         </button>
@@ -1097,6 +1100,64 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
                     <button type="button" class="btn btn-danger" id="saveTrailBtn"><i class="bi bi-check-lg me-1"></i>Salvar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Create/Edit Video Collection Modal -->
+    <div class="modal fade" id="collectionModal" tabindex="-1" aria-labelledby="collectionModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="collectionModalLabel">
+                        <i class="bi bi-collection-play text-danger me-2"></i><span id="collectionModalLabelText">Nova coleção</span>
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <form id="collectionForm">
+                        <div class="mb-3">
+                            <label for="collectionName" class="form-label">Nome</label>
+                            <input type="text" class="form-control" id="collectionName" maxlength="255" required placeholder="Ex.: Curso de Patrística">
+                        </div>
+                        <div>
+                            <label for="collectionDescription" class="form-label">Descrição (opcional)</label>
+                            <textarea class="form-control" id="collectionDescription" rows="3" maxlength="2000" placeholder="Sobre o que é esta coleção..."></textarea>
+                        </div>
+                    </form>
+                    <p class="small text-secondary mt-3 mb-0" id="collectionModalHint">A coleção começa vazia. Para adicionar vídeos, use o botão <i class="bi bi-collection-play"></i> em qualquer vídeo.</p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="button" class="btn btn-danger" id="saveCollectionBtn"><i class="bi bi-check-lg me-1"></i>Salvar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Add Video To Collection Modal -->
+    <div class="modal fade" id="addToCollectionModal" tabindex="-1" aria-labelledby="addToCollectionModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="addToCollectionModalLabel">
+                        <i class="bi bi-collection-play text-danger me-2"></i>Adicionar à coleção
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-secondary mb-2 text-truncate" id="addToCollectionTitle"></p>
+                    <p class="small mb-3" id="addToCollectionHint"></p>
+                    <div class="list-group" id="addToCollectionList"></div>
+                    <form class="d-flex gap-2 mt-3" id="addToCollectionQuickForm">
+                        <input type="text" class="form-control form-control-sm" id="addToCollectionQuickName" maxlength="255" placeholder="Nova coleção" aria-label="Nome da nova coleção">
+                        <button type="submit" class="btn btn-sm btn-outline-danger flex-shrink-0"><i class="bi bi-plus-lg me-1"></i>Criar e adicionar</button>
+                    </form>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary me-auto d-none" id="removeFromCollectionBtn"><i class="bi bi-box-arrow-up-left me-1"></i>Tirar da coleção</button>
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Fechar</button>
                 </div>
             </div>
         </div>

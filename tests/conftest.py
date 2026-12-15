@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -6,6 +8,20 @@ from sqlalchemy.pool import NullPool
 import app.db.database as database
 from app.services.securities import verify_token
 from app.uwtv.main import app
+
+
+@pytest.fixture(autouse=True)
+def clear_cookie_env(monkeypatch):
+    """Drop cookie settings loaded from ``.env``.
+
+    ``.env`` points ``YT_COOKIES_FILE`` at a container-only path
+    (``/app/cookies/youtube.txt``), so on the host the app startup check
+    aborts every test that starts the app. Tests that need cookies set
+    them explicitly with ``monkeypatch.setenv``.
+    """
+    for name in list(os.environ):
+        if name.endswith(("_COOKIES_FILE", "_COOKIES_FROM_BROWSER")):
+            monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

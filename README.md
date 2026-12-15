@@ -42,7 +42,13 @@ FastAPI service for downloading and streaming video/audio from YouTube and Insta
 ## Features
 
 - Video and audio downloads from YouTube and Instagram via yt-dlp
-- Real-time video/audio streaming
+- Playlist downloads: audio playlists become **albums** (numbered tracks, cover, artist), video playlists become **collections** (numbered episodes)
+- Real-time video/audio streaming with HTTP Range support (native seeking); stream URLs carry the token as `?token=` for `<audio>`/`<video>`
+- Folders to organize audios and videos (tree, move items between folders)
+- Play counts and a "most played" list for audios and videos
+- **Categories**: user-defined tags (name + color) applied to audios and videos, list filtering by category, and a category summary per folder, album and collection
+- **Study trails** ("trilhas"): ordered sequences of media or transcription items, with per-item notes, a done flag, reordering and progress
+- Full-text search inside transcriptions
 - Asynchronous download queue with priority and retry logic
 - Live progress updates via Server-Sent Events (SSE)
 - Audio transcription (Groq / OpenAI)
@@ -379,16 +385,32 @@ There is no built-in migration tool. The recommended workflow is one of:
 |--------|----------|-------------|
 | POST | `/auth/token` | Authentication (returns JWT) |
 | POST | `/audio/download` | Start audio download |
+| POST | `/audio/playlist` | Download a playlist as an album |
 | GET | `/audio/download-status/{id}` | Download status |
 | GET | `/audio/stream/{id}` | Audio stream (token required: `Authorization: Bearer` or `?token=`; supports HTTP Range) |
 | GET | `/audio/list` | List downloaded audios |
 | DELETE | `/audio/{id}` | Delete audio |
 | POST | `/video/download` | Start video download |
+| POST | `/video/playlist` | Download a playlist as a collection (numbered episodes) |
 | GET | `/video/stream/{id}` | Video stream (token required: `Authorization: Bearer` or `?token=`; supports HTTP Range) |
 | GET | `/video/list-downloads` | List downloaded videos |
 | DELETE | `/video/{id}` | Delete video |
-| POST | `/transcription/transcribe` | Transcribe audio |
-| GET | `/downloads/events` | SSE feed for download progress |
+| POST | `/audio/transcribe` | Transcribe audio or video |
+| GET | `/transcription/search` | Search inside transcriptions |
+| GET | `/audio/download-events` | SSE feed for download progress (header or `?token=`) |
+| GET / POST | `/folders` | List / create folders (also `/folders/{id}`, `/children`, `/items`, `/path`) |
+| PUT | `/audio/{id}/folder`, `/video/{id}/folder` | Move an item to a folder |
+| GET | `/albums`, `/albums/{id}` | List albums / album with tracks |
+| POST | `/audio/{id}/played`, `/video/{id}/played` | Register a playback |
+| GET | `/stats/most-played` | Most played audios and videos |
+| GET / POST | `/categories` | List / create categories |
+| PUT | `/categories/assign/{media_type}/{media_id}` | Replace a media's categories |
+| GET | `/categories/by-folder` | Category summary per folder/album/collection |
+| GET / POST | `/trails` | List / create study trails |
+| POST | `/trails/{id}/items` | Add a media or transcription to a trail |
+| PUT | `/trails/{id}/order` | Reorder a trail's items |
+
+See [docs/API.md](docs/API.md) for the full reference.
 
 ## Architecture
 
@@ -397,9 +419,9 @@ app/
 ├── core/                       # Logging and shared configuration
 ├── db/                         # Database layer (SQLite + SQLAlchemy)
 │   ├── database.py             # Engine, sessions, schema migrations
-│   ├── models.py               # Audio / Video models
+│   ├── models.py               # Audio, Video, Folder, Category, StudyTrail models
 │   └── repositories.py         # Repository pattern
-├── models/                     # Pydantic request/response models
+├── models/                     # Pydantic request/response models (library.py: categories/trails)
 ├── services/                   # Business logic
 │   ├── managers.py             # Stream and download managers
 │   ├── download_queue.py       # Async download queue
@@ -411,14 +433,15 @@ app/
 │   │   └── instagram.py        # Instagram strategy
 │   └── transcription/          # Transcription service
 └── uwtv/
-    └── main.py                 # FastAPI app and endpoints
+    ├── main.py                 # FastAPI app and endpoints
+    └── library_routes.py       # Categories and study trails router
 ```
 
 ## Data Layout
 
 ```
 data/
-└── youtube_downloader.db       # SQLite database (audios, videos, folders)
+└── youtube_downloader.db       # SQLite database (audios, videos, folders, categories, study trails)
 
 downloads/
 ├── audio/{external_id}/        # Downloaded audio files
@@ -429,7 +452,17 @@ Each row carries both `source` (`youtube` | `instagram`) and `external_id`, with
 
 ## Web Client
 
-The `web_client/` directory contains a single-page web interface (vanilla jQuery + Bootstrap 5, no build step) for managing downloads, playing back media, and triggering transcriptions.
+The `web_client/` directory contains a single-page web interface (vanilla jQuery + Bootstrap 5, no build step) for managing downloads, playing back media, and triggering transcriptions. It is served by the API at `/`.
+
+Main features:
+
+- **Tabs** for downloads, audios, videos, transcriptions, folders, albums and **Trilhas** (study trails).
+- **Video playback** streamed from the server with native seeking. The player remembers where you stopped (stored in the browser's `localStorage`) and resumes from there, shows watched/progress badges and a "continue watching" row, and in a collection offers previous/next episode buttons and plays the next episode automatically after a short countdown.
+- **Albums and collections** with numbered tracks/episodes. Video collections can also be created by hand ("Nova coleção", starting empty), renamed and deleted (the videos stay in the library), and any video can be added to, moved between or taken out of a collection from its row.
+- **Play counts**: each playback is registered; lists can be sorted by most played, and a "most played" view lists the top audios and videos.
+- **Categories**: create, rename, recolor and delete categories, tag audios and videos, filter the audio and video lists by category, and see a category summary on folders, albums and collections.
+- **Study trails**: create trails, add a media or its transcription from the media lists, reorder items, add notes, mark items as done and follow the trail's progress.
+- **Transcription search** across all transcribed media.
 
 ## Adding a New Source Platform
 

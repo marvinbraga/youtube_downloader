@@ -46,7 +46,7 @@ uv sync --extra dev
 Create `.env` file:
 
 ```env
-JWT_SECRET=your_secret_key
+SECRET_KEY=your_secret_key      # required: the app refuses to start without it (openssl rand -hex 32)
 GROQ_API_KEY=your_groq_key      # optional
 OPENAI_API_KEY=your_openai_key  # optional
 ```
@@ -55,6 +55,13 @@ OPENAI_API_KEY=your_openai_key  # optional
 
 ```bash
 uv run uvicorn app.uwtv.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+### Tests and Lint
+
+```bash
+uv run pytest                       # test suite (tests/)
+uv run pre-commit run --all-files   # ruff 0.9.7 (lint + format) and basic hooks
 ```
 
 ---
@@ -68,10 +75,12 @@ youtube_downloader/
 │   │   └── logging.py           # Loguru configuration
 │   ├── db/                      # Database layer
 │   │   ├── database.py          # SQLAlchemy engine & sessions
-│   │   ├── models.py            # ORM models (Audio, Video)
+│   │   ├── models.py            # ORM models (Audio, Video, Folder, Category, MediaCategory, StudyTrail, StudyTrailItem)
 │   │   └── repositories.py      # Repository pattern
 │   ├── models/                  # Pydantic models
 │   │   ├── audio.py             # Audio request/response models
+│   │   ├── folder.py            # Folder/album request/response models
+│   │   ├── library.py           # Category and study trail request models
 │   │   └── video.py             # Video request/response models
 │   ├── services/                # Business logic
 │   │   ├── configs.py           # Path configurations
@@ -85,6 +94,7 @@ youtube_downloader/
 │   │       ├── parsers.py       # Whisper parsers
 │   │       └── service.py       # Transcription logic
 │   └── uwtv/
+│       ├── library_routes.py    # APIRouter: categories and study trails
 │       └── main.py              # FastAPI application
 ├── data/
 │   └── youtube_downloader.db    # SQLite database
@@ -113,10 +123,13 @@ youtube_downloader/
 |--------|----------|-------------|
 | GET | `/audio/list` | List all audio files |
 | POST | `/audio/download` | Start audio download |
+| POST | `/audio/playlist` | Download a playlist as an album |
 | GET | `/audio/download-status/{id}` | Get download progress |
-| GET | `/audio/stream/{id}` | Stream audio file |
+| GET | `/audio/stream/{id}` | Stream audio file (header or `?token=`, HTTP Range) |
 | GET | `/audio/check_exists` | Check if audio exists |
 | DELETE | `/audio/{id}` | Delete audio file |
+| PUT | `/audio/{id}/folder` | Move audio to a folder |
+| POST | `/audio/{id}/played` | Register a playback |
 
 ### Video
 
@@ -125,9 +138,12 @@ youtube_downloader/
 | GET | `/videos` | List available videos |
 | GET | `/video/list-downloads` | List downloaded videos |
 | POST | `/video/download` | Start video download |
+| POST | `/video/playlist` | Download a playlist as a collection |
 | GET | `/video/download-status/{id}` | Get download progress |
-| GET | `/video/stream/{id}` | Stream video file |
+| GET | `/video/stream/{id}` | Stream video file (header or `?token=`, HTTP Range) |
 | DELETE | `/video/{id}` | Delete video file |
+| PUT | `/video/{id}/folder` | Move video to a folder |
+| POST | `/video/{id}/played` | Register a playback |
 
 ### Transcription
 
@@ -137,6 +153,49 @@ youtube_downloader/
 | GET | `/audio/transcription/{id}` | Get transcription file |
 | GET | `/audio/transcription_status/{id}` | Get transcription status |
 | DELETE | `/audio/transcription/{id}` | Delete transcription |
+| GET | `/transcription/search` | Search inside transcriptions |
+
+### Folders and Albums
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET / POST | `/folders` | List (tree or flat) / create folders (`kind: "playlist"` creates an empty video collection) |
+| GET | `/folders/root` | Root folders |
+| GET / PUT / DELETE | `/folders/{id}` | Get / update / delete a folder |
+| GET | `/folders/{id}/children` | Subfolders |
+| GET | `/folders/{id}/items` | Audios and videos of a folder |
+| GET | `/folders/{id}/path` | Breadcrumb |
+| GET | `/folders/root/items` | Audios and videos not in any folder |
+| PUT | `/folders/bulk-move` | Move several items to one folder |
+| GET | `/albums` | List albums |
+| GET | `/albums/{id}` | Album with tracks |
+| POST | `/albums/{id}/refresh-artists` | Fill missing track artists |
+
+### Statistics
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/stats/most-played` | Most played audios and videos |
+
+### Categories
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET / POST | `/categories` | List / create categories |
+| PUT / DELETE | `/categories/{id}` | Update / delete a category |
+| GET | `/categories/assignments` | Category IDs per media |
+| PUT | `/categories/assign/{media_type}/{media_id}` | Replace a media's categories |
+| GET | `/categories/by-folder` | Category summary per folder |
+
+### Study Trails
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET / POST | `/trails` | List (optional `media_type` + `media_id`) / create trails |
+| GET / PUT / DELETE | `/trails/{id}` | Get / update / delete a trail |
+| POST | `/trails/{id}/items` | Add an item (media or transcription) |
+| PUT / DELETE | `/trails/{id}/items/{item_id}` | Update note/done flag / remove an item |
+| PUT | `/trails/{id}/order` | Reorder items |
 
 ### Download Queue
 
@@ -146,7 +205,7 @@ youtube_downloader/
 | GET | `/downloads/queue/tasks` | List tasks |
 | POST | `/downloads/queue/cancel/{id}` | Cancel task |
 | POST | `/downloads/queue/retry/{id}` | Retry failed task |
-| DELETE | `/downloads/queue/cleanup` | Clean completed tasks |
+| DELETE | `/downloads/queue/cleanup` | Remove old finished tasks |
 
 ### Events
 
@@ -170,6 +229,9 @@ youtube_downloader/
 | `TranscriptionService` | `services/transcription/service.py` | Audio transcription |
 | `AudioRepository` | `db/repositories.py` | Audio database operations |
 | `VideoRepository` | `db/repositories.py` | Video database operations |
+| `FolderRepository` | `db/repositories.py` | Folder/album database operations |
+| `CategoryRepository` | `db/repositories.py` | Categories and assignments |
+| `StudyTrailRepository` | `db/repositories.py` | Study trails and items |
 
 ### Database Models
 
@@ -177,6 +239,11 @@ youtube_downloader/
 |-------|-------|-------------|
 | `Audio` | `audios` | Audio file metadata |
 | `Video` | `videos` | Video file metadata |
+| `Folder` | `folders` | Folders, albums and collections |
+| `Category` | `categories` | Categories (tags) |
+| `MediaCategory` | `media_categories` | Category ↔ media assignments |
+| `StudyTrail` | `study_trails` | Study trails |
+| `StudyTrailItem` | `study_trail_items` | Study trail items |
 
 ### Transcription Providers
 

@@ -50,9 +50,14 @@ System architecture and component overview for YouTube Downloader.
 
 The main entry point that:
 - Configures CORS middleware
+- Validates the security configuration on startup (refuses to start without `SECRET_KEY`)
 - Initializes database on startup
-- Registers all API endpoints
+- Registers the API endpoints and includes the library router
 - Manages application lifecycle
+
+#### Library Router (`app/uwtv/library_routes.py`)
+
+`APIRouter` included by `main.py` with the categories (`/categories...`) and study trails (`/trails...`) endpoints. Every route requires a JWT (`dependencies=[Depends(verify_token)]`). Request models live in `app/models/library.py`. The router must not import from `app.uwtv.main`.
 
 **Key Features:**
 - Async request handling
@@ -156,24 +161,31 @@ Audio File → Chunk (20min) → Transcribe → Merge → Save .md
 SQLite with SQLAlchemy async.
 
 **Models:**
-- `Audio` - Audio file metadata
-- `Video` - Video file metadata
+- `Audio` - Audio file metadata (folder, track number, play count)
+- `Video` - Video file metadata (folder, episode number, play count)
+- `Folder` - Folders, albums (`kind = "album"`) and video collections (`kind = "playlist"`)
+- `Category` / `MediaCategory` - Categories and their audio/video assignments
+- `StudyTrail` / `StudyTrailItem` - Study trails and their ordered items
 
 **Repositories:**
 - `AudioRepository` - CRUD for audios
 - `VideoRepository` - CRUD for videos
+- `FolderRepository` - Folders, albums and collections
+- `CategoryRepository` - Categories and assignments
+- `StudyTrailRepository` - Study trails and items
 
-**Schema:**
+Categories and trail items reference media by `(media_type, media_id)` without a database foreign key, and SQLite foreign keys are not enforced. Deleting an audio/video therefore removes its links explicitly (`delete_media_links`, called by `AudioRepository.delete` / `VideoRepository.delete`). See [Database](./DATABASE.md) for the full schema.
+
+**Schema (simplified, see [Database](./DATABASE.md)):**
 ```sql
 -- audios table
 CREATE TABLE audios (
     id VARCHAR PRIMARY KEY,
-    youtube_id VARCHAR UNIQUE,
+    youtube_id VARCHAR,
     title VARCHAR,
     path VARCHAR,
     format VARCHAR DEFAULT 'm4a',
     filesize INTEGER,
-    duration FLOAT,
     download_status VARCHAR DEFAULT 'pending',
     download_progress INTEGER DEFAULT 0,
     transcription_status VARCHAR DEFAULT 'none',
@@ -185,7 +197,7 @@ CREATE TABLE audios (
 -- videos table
 CREATE TABLE videos (
     id VARCHAR PRIMARY KEY,
-    youtube_id VARCHAR UNIQUE,
+    youtube_id VARCHAR,
     title VARCHAR,
     path VARCHAR,
     resolution VARCHAR,
@@ -220,6 +232,8 @@ JWT-based authentication (`app/services/securities.py`).
 ```
 Client → POST /auth/token → JWT Token → Bearer Header → Protected Endpoints
 ```
+
+Media streams (`/audio/stream/{id}`, `/video/stream/{id}`) and the SSE feed (`/audio/download-events`) also accept the token as `?token=`, because `<audio>`, `<video>` and `EventSource` cannot send headers. Tokens expire after 30 minutes.
 
 **Token Structure:**
 ```json
@@ -261,12 +275,15 @@ Client → POST /auth/token → JWT Token → Bearer Header → Protected Endpoi
 ### Streaming Flow
 
 ```
-1. Client GET /audio/stream/{id}
-2. Verify JWT token
+1. Client GET /audio/stream/{id} or /video/stream/{id} (header or ?token=)
+2. Verify JWT token (401 missing, 403 invalid)
 3. Lookup file path in DB
-4. Stream file with range support
+4. Local row: serve file with HTTP Range support (206 Partial Content)
+   S3 row: 302 redirect to a presigned URL
 5. Client receives audio/video data
 ```
+
+The web client stores video progress in the browser (`localStorage`), resumes playback where the user stopped, and auto-plays the next episode of a collection. Playbacks are counted with `POST /audio/{id}/played` and `POST /video/{id}/played`.
 
 ## Error Handling
 
@@ -309,7 +326,8 @@ File-level locking for concurrent access:
 
 | Variable | Description | Required |
 |----------|-------------|----------|
-| `JWT_SECRET` | JWT signing key | Yes |
+| `SECRET_KEY` | JWT signing key; the app refuses to start without it | Yes |
+| `AUTHORIZED_CLIENTS` | `client_id:client_secret` pairs accepted by `/auth/token` | No |
 | `GROQ_API_KEY` | Groq API key | No |
 | `OPENAI_API_KEY` | OpenAI API key | No |
 

@@ -451,22 +451,46 @@ video_mapping: Dict[str, Path] = {}
 
 ## Authentication (`securities.py`)
 
-JWT-based authentication.
+JWT-based authentication (PyJWT, HS256).
 
 ```python
-from jose import jwt
-from fastapi import Depends, HTTPException
+import jwt as PyJWT
+from fastapi import Depends, HTTPException, Query
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-SECRET_KEY = os.getenv("JWT_SECRET", "your-secret-key")
+from app.services.configs import security  # HTTPBearer()
+
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 1440  # 24 hours
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
+MIN_SECRET_KEY_BYTES = 32
 
-def create_access_token(data: dict) -> str:
-    """Create JWT token"""
+# Required: no public fallback. The app does not start without it.
+#   openssl rand -hex 32
+SECRET_KEY: str = os.environ.get("SECRET_KEY", "")
 
-def verify_token(token: str = Depends(oauth2_scheme)) -> dict:
-    """Verify and decode JWT token"""
+def validate_security_config() -> None:
+    """Called in the lifespan. Raises RuntimeError when SECRET_KEY is missing/empty
+    or AUTHORIZED_CLIENTS is set but empty/malformed. Keys shorter than
+    32 bytes are accepted with a warning."""
+
+def create_access_token(data: dict, expires_delta: timedelta = None) -> str:
+    """Create JWT token (default expiry: ACCESS_TOKEN_EXPIRE_MINUTES)"""
+
+def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
+    """Verify the Authorization: Bearer token"""
+
+def verify_token_sync(token: str) -> dict:
+    """Decode the token and check that `sub` is an authorized client (401 otherwise)"""
+
+def verify_stream_token(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_optional_bearer),
+    token: Optional[str] = Query(None),
+) -> dict:
+    """Auth for media streams: Bearer header (takes precedence) OR ?token=.
+    401 when both are missing, 403 when the token is invalid/expired."""
 ```
+
+`AUTHORIZED_CLIENTS` (`client_id:client_secret[,client_id2:client_secret2]`) lists the clients accepted by `POST /auth/token`. When the variable is absent, only the built-in web client (`your_client_id` / `your_client_secret`) is accepted.
 
 **Usage in Endpoints:**
 
@@ -474,6 +498,14 @@ def verify_token(token: str = Depends(oauth2_scheme)) -> dict:
 @app.get("/protected")
 async def protected_endpoint(token_data: dict = Depends(verify_token)):
     return {"user": token_data["sub"]}
+
+# Media players (<audio>/<video>) cannot send headers:
+@app.get("/video/stream/{video_id}")
+async def stream(video_id: str, token_data: dict = Depends(verify_stream_token)):
+    ...
+
+# Router-wide auth (app/uwtv/library_routes.py):
+router = APIRouter(tags=["library"], dependencies=[Depends(verify_token)])
 ```
 
 ---

@@ -8,6 +8,23 @@ import pytest
 from app.services.configs import get_yt_dlp_cookies_opts, VALID_BROWSERS
 
 
+COOKIE_CONTENT = (
+    "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc\n"
+)
+
+
+def _assert_cookiefile_is_private_copy(result, master: Path) -> None:
+    """yt-dlp rewrites its cookiefile on close, so the helper must hand it a
+    throwaway copy of the master, never the master itself."""
+    assert set(result) == {"cookiefile"}
+    copy = Path(result["cookiefile"])
+    try:
+        assert copy.resolve() != master.resolve()
+        assert copy.read_text() == master.read_text()
+    finally:
+        copy.unlink(missing_ok=True)
+
+
 class TestGetYtDlpCookiesOpts:
     """Tests for the cookie authentication helper."""
 
@@ -46,16 +63,12 @@ class TestGetYtDlpCookiesOpts:
         with pytest.raises(ValueError, match="not supported"):
             get_yt_dlp_cookies_opts()
 
-    def test_cookies_file_returns_cookiefile(self, monkeypatch):
-        with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            monkeypatch.delenv("YT_COOKIES_FROM_BROWSER", raising=False)
-            monkeypatch.setenv("YT_COOKIES_FILE", tmp_path)
-            result = get_yt_dlp_cookies_opts()
-            assert result == {"cookiefile": str(Path(tmp_path).resolve())}
-        finally:
-            os.unlink(tmp_path)
+    def test_cookies_file_returns_cookiefile(self, monkeypatch, tmp_path):
+        master = tmp_path / "cookies.txt"
+        master.write_text(COOKIE_CONTENT)
+        monkeypatch.delenv("YT_COOKIES_FROM_BROWSER", raising=False)
+        monkeypatch.setenv("YT_COOKIES_FILE", str(master))
+        _assert_cookiefile_is_private_copy(get_yt_dlp_cookies_opts(), master)
 
     def test_browser_takes_precedence_over_cookies_file(self, monkeypatch):
         tmp = tempfile.NamedTemporaryFile(delete=False)
@@ -88,16 +101,12 @@ class TestGetYtDlpCookiesOpts:
         monkeypatch.setenv("YT_COOKIES_FILE", "   ")
         assert get_yt_dlp_cookies_opts() == {}
 
-    def test_empty_browser_env_var_falls_through_to_file(self, monkeypatch):
-        with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as tmp:
-            tmp_path = tmp.name
-        try:
-            monkeypatch.setenv("YT_COOKIES_FROM_BROWSER", "")
-            monkeypatch.setenv("YT_COOKIES_FILE", tmp_path)
-            result = get_yt_dlp_cookies_opts()
-            assert result == {"cookiefile": str(Path(tmp_path).resolve())}
-        finally:
-            os.unlink(tmp_path)
+    def test_empty_browser_env_var_falls_through_to_file(self, monkeypatch, tmp_path):
+        master = tmp_path / "cookies.txt"
+        master.write_text(COOKIE_CONTENT)
+        monkeypatch.setenv("YT_COOKIES_FROM_BROWSER", "")
+        monkeypatch.setenv("YT_COOKIES_FILE", str(master))
+        _assert_cookiefile_is_private_copy(get_yt_dlp_cookies_opts(), master)
 
     def test_valid_browsers_contains_expected_browsers(self):
         expected = {"chrome", "brave", "firefox", "edge", "opera", "safari", "vivaldi"}

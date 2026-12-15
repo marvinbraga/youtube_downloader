@@ -3087,6 +3087,96 @@ async def bulk_move_items(
         )
 
 
+# Estatísticas de reprodução ("mais ouvidos/assistidos")
+
+
+def _play_payload(item: Any) -> Dict[str, Any]:
+    return {
+        "id": item.id,
+        "play_count": item.play_count or 0,
+        "last_played_at": item.last_played_at.isoformat()
+        if item.last_played_at
+        else None,
+    }
+
+
+@app.post("/audio/{audio_id}/played")
+async def register_audio_play(audio_id: str, token_data: dict = Depends(verify_token)):
+    """Registra uma reprodução de áudio (incrementa play_count)."""
+    try:
+        async with get_db_context() as session:
+            audio = await AudioRepository(session).register_play(audio_id)
+            if not audio:
+                raise HTTPException(
+                    status_code=404, detail=f"Áudio não encontrado: {audio_id}"
+                )
+            logger.debug(
+                f"Reprodução registrada: áudio {audio_id} ({audio.play_count})"
+            )
+            return _play_payload(audio)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Erro ao registrar reprodução de áudio: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erro ao registrar reprodução de áudio: {str(e)}",
+        )
+
+
+@app.post("/video/{video_id}/played")
+async def register_video_play(video_id: str, token_data: dict = Depends(verify_token)):
+    """Registra uma reprodução de vídeo. Aceita ``id`` ou ``youtube_id``."""
+    try:
+        async with get_db_context() as session:
+            video_repo = VideoRepository(session)
+            target = await video_repo.get_by_id(video_id)
+            if not target:
+                target = await video_repo.get_by_youtube_id(video_id)
+            if not target:
+                raise HTTPException(
+                    status_code=404, detail=f"Vídeo não encontrado: {video_id}"
+                )
+            video = await video_repo.register_play(target.id)
+            if not video:
+                raise HTTPException(
+                    status_code=404, detail=f"Vídeo não encontrado: {video_id}"
+                )
+            logger.debug(
+                f"Reprodução registrada: vídeo {video.id} ({video.play_count})"
+            )
+            return _play_payload(video)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Erro ao registrar reprodução de vídeo: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erro ao registrar reprodução de vídeo: {str(e)}",
+        )
+
+
+@app.get("/stats/most-played")
+async def get_most_played(
+    limit: int = Query(20, ge=1, le=100),
+    token_data: dict = Depends(verify_token),
+):
+    """Áudios (inclui faixas de álbuns) e vídeos mais reproduzidos."""
+    try:
+        async with get_db_context() as session:
+            audios = await AudioRepository(session).get_most_played(limit)
+            videos = await VideoRepository(session).get_most_played(limit)
+            return {
+                "audios": [a.to_dict() for a in audios],
+                "videos": [v.to_dict() for v in videos],
+            }
+    except Exception as e:
+        logger.exception(f"Erro ao obter mais reproduzidos: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Erro ao obter mais reproduzidos: {str(e)}"
+        )
+
+
 # Web Client - Arquivos estáticos
 WEB_CLIENT_DIR = Path(__file__).parent.parent.parent / "web_client"
 

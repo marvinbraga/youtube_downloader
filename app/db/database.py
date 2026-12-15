@@ -225,6 +225,15 @@ async def _apply_schema_migrations(conn) -> None:
     await _add_column_if_missing(conn, "videos", "track_number", "INTEGER", video_cols)
     await _backfill_playlist_video_track_numbers(conn)
 
+    # --- play tracking: play_count / last_played_at ("mais ouvidos/assistidos") ---
+    for table in ("audios", "videos"):
+        result = await conn.exec_driver_sql(f"PRAGMA table_info({table})")
+        cols = {row[1] for row in result.fetchall()}
+        await _add_column_if_missing(
+            conn, table, "play_count", "INTEGER NOT NULL DEFAULT 0", cols
+        )
+        await _add_column_if_missing(conn, table, "last_played_at", "DATETIME", cols)
+
 
 async def _backfill_playlist_video_track_numbers(conn) -> None:
     """Assign 1-based track_number to unnumbered videos in kind=playlist folders.

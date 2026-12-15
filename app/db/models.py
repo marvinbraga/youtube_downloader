@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     CheckConstraint,
     inspect as sa_inspect,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -176,6 +177,12 @@ class Audio(Base):
     track_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     artist: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
 
+    # Estatísticas de reprodução ("mais ouvidos/assistidos")
+    play_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    last_played_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
     # Metadados
     keywords: Mapped[str] = mapped_column(
         Text, nullable=False, default=""
@@ -214,6 +221,10 @@ class Audio(Base):
             "track_number": self.track_number,
             "artist": self.artist,
             "keywords": json.loads(self.keywords) if self.keywords else [],
+            "play_count": self.play_count or 0,
+            "last_played_at": self.last_played_at.isoformat()
+            if self.last_played_at
+            else None,
             "created_date": self.created_date.isoformat()
             if self.created_date
             else None,
@@ -284,6 +295,12 @@ class Video(Base):
     folder: Mapped[Optional["Folder"]] = relationship("Folder", back_populates="videos")
     track_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
+    # Estatísticas de reprodução ("mais ouvidos/assistidos")
+    play_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    last_played_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
     # Metadados
     source: Mapped[str] = mapped_column(
         String(50), nullable=False, default="youtube", index=True
@@ -331,6 +348,10 @@ class Video(Base):
             "folder_kind": folder_kind,
             "folder_cover_url": folder_cover_url,
             "source": self.source,
+            "play_count": self.play_count or 0,
+            "last_played_at": self.last_played_at.isoformat()
+            if self.last_played_at
+            else None,
             "created_date": self.created_date.isoformat()
             if self.created_date
             else None,

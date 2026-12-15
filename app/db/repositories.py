@@ -2,9 +2,9 @@
 from datetime import datetime
 from typing import Optional, List
 
-from sqlalchemy import select, update, delete
+from sqlalchemy import select, update, delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.db.models import Audio, Video, Folder
 
@@ -156,6 +156,45 @@ class AudioRepository:
             )
         return list(result.scalars().all())
 
+    async def register_play(self, audio_id: str) -> Optional[Audio]:
+        """Registra uma reprodução: incrementa ``play_count`` atomicamente no SQL.
+
+        Não altera ``modified_date`` — as listagens ordenam por ele e uma
+        reprodução não deve reordená-las. Retorna a linha recarregada do banco
+        (``populate_existing`` evita leitura obsoleta do identity map) ou
+        ``None`` se o ID não existir.
+        """
+        await self.session.flush()
+        result = await self.session.execute(
+            update(Audio)
+            .where(Audio.id == audio_id)
+            .values(
+                play_count=func.coalesce(Audio.play_count, 0) + 1,
+                last_played_at=datetime.now(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            return None
+        await self.session.flush()
+        refreshed = await self.session.execute(
+            select(Audio)
+            .where(Audio.id == audio_id)
+            .execution_options(populate_existing=True)
+        )
+        return refreshed.scalar_one_or_none()
+
+    async def get_most_played(self, limit: int) -> List[Audio]:
+        """Itens mais reproduzidos (play_count > 0), play_count DESC, last_played_at DESC."""
+        query = (
+            select(Audio)
+            .where(Audio.play_count > 0)
+            .order_by(Audio.play_count.desc(), Audio.last_played_at.desc().nulls_last())
+            .limit(limit)
+        )
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
+
 
 class VideoRepository:
     """Repositório para operações de vídeo no banco de dados"""
@@ -301,6 +340,46 @@ class VideoRepository:
             query = query.where(Video.folder_id == folder_id)
         result = await self.session.execute(query)
         return list(result.unique().scalars().all())
+
+    async def register_play(self, video_id: str) -> Optional[Video]:
+        """Registra uma reprodução: incrementa ``play_count`` atomicamente no SQL.
+
+        Não altera ``modified_date`` — as listagens ordenam por ele e uma
+        reprodução não deve reordená-las. Retorna a linha recarregada do banco
+        (``populate_existing`` evita leitura obsoleta do identity map) ou
+        ``None`` se o ID não existir.
+        """
+        await self.session.flush()
+        result = await self.session.execute(
+            update(Video)
+            .where(Video.id == video_id)
+            .values(
+                play_count=func.coalesce(Video.play_count, 0) + 1,
+                last_played_at=datetime.now(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            return None
+        await self.session.flush()
+        refreshed = await self.session.execute(
+            select(Video)
+            .where(Video.id == video_id)
+            .execution_options(populate_existing=True)
+        )
+        return refreshed.scalar_one_or_none()
+
+    async def get_most_played(self, limit: int) -> List[Video]:
+        """Itens mais reproduzidos (play_count > 0), play_count DESC, last_played_at DESC."""
+        query = (
+            select(Video)
+            .options(selectinload(Video.folder))
+            .where(Video.play_count > 0)
+            .order_by(Video.play_count.desc(), Video.last_played_at.desc().nulls_last())
+            .limit(limit)
+        )
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
 
 
 class FolderRepository:

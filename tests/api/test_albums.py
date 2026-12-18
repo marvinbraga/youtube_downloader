@@ -44,6 +44,8 @@ def _make_db_mock(folder_id="album-folder-1"):
     folder_repo = MagicMock()
     created = MagicMock(id=folder_id)
     folder_repo.create = AsyncMock(return_value=created)
+    folder_repo.get_by_external_playlist_id = AsyncMock(return_value=None)
+    folder_repo.get_by_id = AsyncMock(return_value=None)
     audio_repo = MagicMock()
     audio_repo.update = AsyncMock()
     audio_repo.update_folder = AsyncMock()

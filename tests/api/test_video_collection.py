@@ -50,6 +50,8 @@ def _make_db_mock(folder_id=DOCUMENTARIES_FOLDER_ID):
 
     folder_repo = MagicMock()
     folder_repo.create = AsyncMock(return_value=MagicMock(id=folder_id))
+    folder_repo.get_by_external_playlist_id = AsyncMock(return_value=None)
+    folder_repo.get_by_id = AsyncMock(return_value=None)
     video_repo = MagicMock()
     video_repo.update_folder = AsyncMock()
     video_repo.update = AsyncMock()

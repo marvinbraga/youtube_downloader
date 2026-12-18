@@ -612,6 +612,21 @@ class FolderRepository:
             "total": audio_count + video_count,
         }
 
+    async def get_by_external_playlist_id(
+        self, external_playlist_id: str, kind: str
+    ) -> Optional[Folder]:
+        """Pasta mais antiga de um tipo já ligada a uma playlist externa."""
+        result = await self.session.execute(
+            select(Folder)
+            .where(
+                Folder.external_playlist_id == external_playlist_id,
+                Folder.kind == kind,
+            )
+            .order_by(Folder.created_date.asc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
     async def get_albums(self) -> List[Folder]:
         """Lista pastas do tipo álbum (playlists de áudio)."""
         result = await self.session.execute(

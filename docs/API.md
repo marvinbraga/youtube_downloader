@@ -140,7 +140,9 @@ Register an audio and add it to the download queue. Playlist URLs are rejected â
 
 #### POST /audio/playlist
 
-Download every entry of a playlist as audio. Creates a folder with `kind = "album"` and assigns `track_number` in playlist order. Each new track is added to the download queue.
+Download every entry of a playlist as audio into a folder with `kind = "album"`, assigning `track_number` in playlist order. Each new track is added to the download queue; with `skip_existing` (default `true`), entries already downloaded or in progress are skipped.
+
+**Re-import:** sending the same playlist again reuses its album instead of creating a new one. The album is the one already linked to the playlist id (`external_playlist_id`); failing that, an album not linked to any playlist that holds most of this playlist's already-downloaded tracks and whose tracks are mostly from this playlist (e.g. an album made by hand). A reused album gets the playlist id, source URL, cover and artist filled in where empty. A new album is created only when neither exists. Already-filed tracks are never moved to another folder.
 
 **Request Body:**
 ```json
@@ -363,7 +365,7 @@ Start video download from YouTube. Playlist URLs are rejected â€” use `POST /vid
 
 #### POST /video/playlist
 
-Download every entry of a playlist as video. Creates a folder with `kind = "playlist"` (a "collection") and assigns `track_number` (episode order). Videos are downloaded one after another in a background task (not through the audio download queue), so `task_id` is always `null`.
+Download every entry of a playlist as video into a folder with `kind = "playlist"` (a "collection") and assigns `track_number` (episode order). Re-importing the same playlist reuses its collection, by the same rules as the audio album above. Videos are downloaded one after another in a background task (not through the audio download queue), so `task_id` is always `null`.
 
 **Request Body:**
 ```json

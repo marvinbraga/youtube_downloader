@@ -1,5 +1,6 @@
 # main.py
 import asyncio
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -1084,6 +1085,94 @@ async def download_audio(
         )
 
 
+def _is_downloaded_or_pending(item: Optional[dict]) -> bool:
+    """True for a known item that is not in error (it is skipped on import)."""
+    return item is not None and item.get("download_status", "") not in ("error", "")
+
+
+async def _resolve_playlist_folder(
+    *,
+    kind: str,
+    name: str,
+    source_url: str,
+    external_playlist_id: Optional[str],
+    cover_url: Optional[str],
+    artist: Optional[str],
+    existing_items: List[dict],
+) -> tuple[str, bool]:
+    """Return ``(folder_id, reused)`` for a playlist import.
+
+    Re-importing the same playlist must not create a second album/collection.
+    A folder of ``kind`` is reused when it is already linked to
+    ``external_playlist_id``; failing that, a folder of ``kind`` not linked
+    to any playlist that holds most of this playlist's already-downloaded
+    items, and whose items are mostly from this playlist (a folder made by
+    hand, or before the playlist id was stored). A folder linked to another
+    playlist is never taken. A reused folder gets the
+    playlist link and empty metadata filled in, so the next import finds it by
+    id. Only when neither exists is a new folder created.
+    """
+    async with get_db_context() as session:
+        folder_repo = FolderRepository(session)
+
+        folder: Optional[Folder] = None
+        if external_playlist_id:
+            folder = await folder_repo.get_by_external_playlist_id(
+                external_playlist_id, kind
+            )
+
+        if folder is None:
+            counts = Counter(
+                item["folder_id"] for item in existing_items if item.get("folder_id")
+            )
+            media_key = "audios" if kind == "album" else "videos"
+            for candidate_id, shared in counts.most_common():
+                # Majority both ways: most of the playlist's known items are
+                # there, and most of the folder is this playlist. A large
+                # hand-made folder sharing a few tracks is never taken over.
+                if shared * 2 <= len(existing_items):
+                    break
+                candidate = await folder_repo.get_by_id(candidate_id)
+                if (
+                    candidate is None
+                    or candidate.kind != kind
+                    or candidate.external_playlist_id
+                ):
+                    continue
+                folder_total = (await folder_repo.count_items(candidate_id))[media_key]
+                if shared * 2 > folder_total:
+                    folder = candidate
+                    break
+
+        if folder is not None:
+            backfill: Dict[str, Any] = {}
+            if external_playlist_id and not folder.external_playlist_id:
+                backfill["external_playlist_id"] = external_playlist_id
+            if source_url and not folder.source_url:
+                backfill["source_url"] = source_url
+            if cover_url and not folder.cover_url:
+                backfill["cover_url"] = cover_url
+            if artist and not folder.artist:
+                backfill["artist"] = artist[:500]
+            if backfill:
+                await folder_repo.update(folder.id, **backfill)
+            return folder.id, True
+
+        created = await folder_repo.create(
+            Folder(
+                name=name[:255],
+                description="Playlist",
+                icon="playlist",
+                kind=kind,
+                source_url=source_url,
+                external_playlist_id=external_playlist_id,
+                cover_url=cover_url,
+                artist=(artist[:500] if artist else None),
+            )
+        )
+        return created.id, False
+
+
 @app.post("/audio/playlist", response_model=PlaylistDownloadResponse)
 async def download_audio_playlist(
     request: PlaylistDownloadRequest,
@@ -1120,22 +1209,29 @@ async def download_audio_playlist(
 
         logger.info(f"Playlist '{playlist_title}' found with {len(entries)} entries")
 
-        async with get_db_context() as session:
-            folder_repo = FolderRepository(session)
-            folder = Folder(
-                name=playlist_title[:255],
-                description="Playlist",
-                icon="playlist",
-                kind="album",
-                source_url=playlist_url,
-                external_playlist_id=external_playlist_id,
-                cover_url=cover_url,
-                artist=(artist[:500] if artist else None),
-            )
-            created_folder = await folder_repo.create(folder)
-            folder_id = created_folder.id
+        existing_by_id = {
+            entry["id"]: await audio_manager.get_audio_by_youtube_id(entry["id"])
+            for entry in entries
+        }
 
-        logger.info(f"Album folder created: {folder_id} ('{playlist_title}')")
+        folder_id, reused_folder = await _resolve_playlist_folder(
+            kind="album",
+            name=playlist_title,
+            source_url=playlist_url,
+            external_playlist_id=external_playlist_id,
+            cover_url=cover_url,
+            artist=artist,
+            existing_items=[
+                item
+                for item in existing_by_id.values()
+                if _is_downloaded_or_pending(item)
+            ],
+        )
+
+        logger.info(
+            f"Album folder {'reused' if reused_folder else 'created'}: "
+            f"{folder_id} ('{playlist_title}')"
+        )
 
         tasks: List[PlaylistTaskItem] = []
         queued_count = 0
@@ -1152,10 +1248,10 @@ async def download_audio_playlist(
             else:
                 entry_artist = None
 
+            # Fresh lookup: a video repeated in the playlist was registered
+            # by its first occurrence and must be skipped here.
             existing = await audio_manager.get_audio_by_youtube_id(video_id)
-            already_exists = existing is not None and existing.get(
-                "download_status", ""
-            ) not in ("error", "")
+            already_exists = _is_downloaded_or_pending(existing)
 
             if already_exists and request.skip_existing:
                 async with get_db_context() as session:
@@ -1384,22 +1480,29 @@ async def download_video_playlist(
             f"Video playlist '{playlist_title}' found with {len(entries)} entries"
         )
 
-        async with get_db_context() as session:
-            folder_repo = FolderRepository(session)
-            folder = Folder(
-                name=playlist_title[:255],
-                description="Playlist",
-                icon="playlist",
-                kind="playlist",
-                source_url=playlist_url,
-                external_playlist_id=external_playlist_id,
-                cover_url=cover_url,
-                artist=(artist[:500] if artist else None),
-            )
-            created_folder = await folder_repo.create(folder)
-            folder_id = created_folder.id
+        existing_by_id = {
+            entry["id"]: await video_manager.get_video_by_youtube_id(entry["id"])
+            for entry in entries
+        }
 
-        logger.info(f"Video playlist folder created: {folder_id} ('{playlist_title}')")
+        folder_id, reused_folder = await _resolve_playlist_folder(
+            kind="playlist",
+            name=playlist_title,
+            source_url=playlist_url,
+            external_playlist_id=external_playlist_id,
+            cover_url=cover_url,
+            artist=artist,
+            existing_items=[
+                item
+                for item in existing_by_id.values()
+                if _is_downloaded_or_pending(item)
+            ],
+        )
+
+        logger.info(
+            f"Video playlist folder {'reused' if reused_folder else 'created'}: "
+            f"{folder_id} ('{playlist_title}')"
+        )
 
         tasks: List[PlaylistTaskItem] = []
         to_download: List[dict] = []
@@ -1411,10 +1514,10 @@ async def download_video_playlist(
             title = entry["title"]
             watch_url = entry["url"]
 
+            # Fresh lookup: a video repeated in the playlist was registered
+            # by its first occurrence and must be skipped here.
             existing = await video_manager.get_video_by_youtube_id(video_id)
-            already_exists = existing is not None and existing.get(
-                "download_status", ""
-            ) not in ("error", "")
+            already_exists = _is_downloaded_or_pending(existing)
 
             if already_exists and request.skip_existing:
                 async with get_db_context() as session:

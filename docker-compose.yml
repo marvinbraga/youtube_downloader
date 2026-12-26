@@ -101,7 +101,7 @@ services:
     restart: "no"
 
   traefik:
-    image: traefik:v2.11
+    image: traefik:v3.8
     container_name: traefik
     user: "0:955"
     restart: unless-stopped

@@ -192,6 +192,30 @@ $(document).ready(function() {
             .replace(/'/g, '&#039;');
     }
 
+    // Só http(s) absoluto; aspas, parênteses e barra invertida codificados para
+    // caber em url("...").
+    function safeImageUrl(url) {
+        try {
+            const parsed = new URL(String(url || ''));
+            if (!/^https?:$/.test(parsed.protocol)) return null;
+            return parsed.href.replace(/["'()\\]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function youtubeThumbUrl(youtubeId) {
+        return `https://i.ytimg.com/vi/${encodeURIComponent(youtubeId)}/hqdefault.jpg`;
+    }
+
+    function folderIconClass(icon) {
+        return /^[a-z0-9-]+$/i.test(icon || '') ? icon : 'folder2';
+    }
+
+    function folderIconColor(color) {
+        return /^#[0-9a-f]{6}$/i.test(color || '') ? color : 'var(--yd-warning)';
+    }
+
     function copyPathToClipboard(path) {
         if (!path) {
             showToast('Caminho indisponível', 'warning');
@@ -881,7 +905,7 @@ $(document).ready(function() {
 
             const item = $(`
                 <a href="#" class="yd-media-item ${isActive ? 'active' : ''}"
-                   data-id="${audio.id}">
+                   data-id="${escapeHtml(audio.id)}">
                     <div class="d-flex w-100 align-items-center">
                         <div class="me-3">
                             <div class="yd-media-thumb yd-media-thumb--audio">
@@ -903,11 +927,11 @@ $(document).ready(function() {
                         </div>
                         <div class="ms-2 yd-action-group">
                             ${statusBadge}
-                            <button class="btn btn-sm btn-danger yd-action-btn play-audio-btn" data-id="${audio.id}" title="Reproduzir">
+                            <button class="btn btn-sm btn-danger yd-action-btn play-audio-btn" data-id="${escapeHtml(audio.id)}" title="Reproduzir">
                                 <i class="bi bi-play-fill"></i>
                             </button>
                             ${mediaLibraryButtonsHtml()}
-                            <button class="btn btn-sm btn-outline-danger yd-action-btn delete-audio-btn" data-id="${audio.id}" title="Excluir">
+                            <button class="btn btn-sm btn-outline-danger yd-action-btn delete-audio-btn" data-id="${escapeHtml(audio.id)}" title="Excluir">
                                 <i class="bi bi-trash"></i>
                             </button>
                         </div>
@@ -1046,11 +1070,12 @@ $(document).ready(function() {
     }
 
     function collectionCoverUrl(folder, videos) {
-        if (folder && folder.cover_url) return folder.cover_url;
+        const own = safeImageUrl(folder && folder.cover_url);
+        if (own) return own;
         const list = videos || [];
         const first = list.find((v) => v.youtube_id) || list[0];
         if (first && first.youtube_id) {
-            return `https://i.ytimg.com/vi/${first.youtube_id}/hqdefault.jpg`;
+            return youtubeThumbUrl(first.youtube_id);
         }
         return null;
     }
@@ -1198,7 +1223,7 @@ $(document).ready(function() {
 
         const item = $(`
             <a href="#" class="yd-media-item ${isActive ? 'active' : ''}"
-               data-id="${video.id}">
+               data-id="${escapeHtml(video.id)}">
                 <div class="d-flex w-100 align-items-center">
                     <div class="me-3">
                         <div class="yd-media-thumb yd-media-thumb--video">
@@ -1209,7 +1234,7 @@ $(document).ready(function() {
                         <h6 class="yd-media-title text-truncate">${highlightText(video.title || video.name, searchTerm)}</h6>
                         <div class="yd-media-meta">
                             <span class="me-3"><i class="bi bi-hdd me-1"></i>${formatFileSize(video.filesize)}</span>
-                            <span class="me-3"><i class="bi bi-aspect-ratio me-1"></i>${video.resolution || '-'}</span>
+                            <span class="me-3"><i class="bi bi-aspect-ratio me-1"></i>${escapeHtml(video.resolution || '-')}</span>
                             <span class="me-3"><i class="bi bi-clock me-1"></i>${formatDuration(video.duration)}</span>
                             ${playCountBadge('video', video)}
                             ${watchProgressHtml(video)}
@@ -1222,12 +1247,12 @@ $(document).ready(function() {
                     </div>
                     <div class="ms-2 yd-action-group">
                         ${statusBadge}
-                        <button class="btn btn-sm btn-danger yd-action-btn play-video-btn" data-id="${video.id}"
+                        <button class="btn btn-sm btn-danger yd-action-btn play-video-btn" data-id="${escapeHtml(video.id)}"
                                 ${video.download_status !== 'ready' ? 'disabled' : ''} title="Reproduzir">
                             <i class="bi bi-play-fill"></i>
                         </button>
                         ${mediaLibraryButtonsHtml()}
-                        <button class="btn btn-sm btn-outline-danger yd-action-btn delete-video-btn" data-id="${video.id}" title="Excluir">
+                        <button class="btn btn-sm btn-outline-danger yd-action-btn delete-video-btn" data-id="${escapeHtml(video.id)}" title="Excluir">
                             <i class="bi bi-trash"></i>
                         </button>
                     </div>
@@ -1975,11 +2000,11 @@ $(document).ready(function() {
             }
 
             const progressItem = $(`
-                <div class="yd-download-item" data-download-id="${id}">
+                <div class="yd-download-item" data-download-id="${escapeHtml(id)}">
                     <div class="d-flex justify-content-between align-items-center mb-2">
                         <span class="d-flex align-items-center gap-2">
                             <i class="bi ${icon}" style="color: var(--yd-accent-primary)"></i>
-                            <span class="text-truncate yd-media-title" style="max-width: 300px;">${download.title}</span>
+                            <span class="text-truncate yd-media-title" style="max-width: 300px;">${escapeHtml(download.title)}</span>
                         </span>
                         <span class="d-flex align-items-center gap-2">
                             <span class="yd-badge yd-badge--pending"><i class="bi ${statusIcon} me-1"></i>${statusLabel}</span>
@@ -1998,7 +2023,7 @@ $(document).ready(function() {
 
         // Atualiza o anel nos itens da lista de áudio/vídeo in-place
         activeDownloads.forEach((download, id) => {
-            const badge = $(`[data-badge-id="${id}"]`);
+            const badge = $(`[data-badge-id="${CSS.escape(String(id))}"]`);
             if (badge.length) {
                 badge.html(buildRingProgress(download.progress, download.status));
             }
@@ -2026,7 +2051,7 @@ $(document).ready(function() {
                     return { status: 'stopped', id };
                 }
 
-                download.progress = response.download_progress || 0;
+                download.progress = Number(response.download_progress) || 0;
                 download.status = response.download_status;
                 updateProgressUI();
 
@@ -2309,6 +2334,9 @@ $(document).ready(function() {
     let transcriptionBatch = null;           // { pending:Set, ended, failed }
     let transcriptionDownloadBusy = false;
     let transcriptionBatchBusy = false;
+    let transcriptionCancelBusy = false;     // descarta listas pedidas durante o cancelamento
+    const cancelledRetranscriptions = new Set();
+    let transcriptionNotice = '';            // vai no próximo toast da lista recarregada
 
     function transcriptionKey(media) {
         return `${media.id}|${media.mediaType}`;
@@ -2352,6 +2380,7 @@ $(document).ready(function() {
                 })
             ]);
             if (seq !== transcriptionLoadSeq) return;  // uma recarga mais nova venceu
+            if (transcriptionCancelBusy) return;  // a fila está sendo cancelada; recarrega ao terminar
             if (mutation !== transcriptionMutationSeq) {
                 loadTranscriptionMediaList();
                 return;
@@ -2409,7 +2438,8 @@ $(document).ready(function() {
             } else {
                 // Mantém a lista anterior, se houver.
                 refreshTranscriptionView({ keepScroll: true });
-                showToast('Erro ao carregar lista de mídias', 'error');
+                showToast(`${transcriptionNotice ? `${transcriptionNotice}. ` : ''}Erro ao carregar lista de mídias`, 'error');
+                transcriptionNotice = '';
             }
         }
     }
@@ -2606,15 +2636,6 @@ $(document).ready(function() {
         `);
     }
 
-    // Destaca o termo sobre o texto cru e escapa cada pedaço, para que nem o
-    // título nem o termo injetem HTML (nem casem com entidades como &amp;).
-    function highlightEscaped(text, term) {
-        if (!term) return escapeHtml(text);
-        return String(text).split(new RegExp(`(${escapeRegex(term)})`, 'gi'))
-            .map((part, i) => (i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)))
-            .join('');
-    }
-
     function buildTranscriptionRow(media) {
         const isAudio = media.mediaType === 'audio';
         const icon = isAudio ? 'bi-music-note-beamed' : 'bi-camera-video';
@@ -2626,9 +2647,8 @@ $(document).ready(function() {
         const snippetData = transcriptionSearchMode === 'content' && transcriptionViewTerm.length >= 2
             ? transcriptionContentResult?.snippets.get(key)
             : null;
-        // `snippet` já vem escapado do servidor, só com <mark>.
         const snippetHtml = snippetData
-            ? `<div class="yd-search-snippet" title="Trecho com a ocorrência (${Number(snippetData.match_count) || 0} no total)">${snippetData.snippet}</div>`
+            ? `<div class="yd-search-snippet" title="Trecho com a ocorrência (${Number(snippetData.match_count) || 0} no total)">${safeSnippetHtml(snippetData.snippet)}</div>`
             : '';
 
         // A linha não é role="button": isso esconderia checkbox, ações e motivo
@@ -2644,7 +2664,7 @@ $(document).ready(function() {
                     </div>
                     <div class="yd-transcription-row__body">
                         <h6 class="yd-media-title text-truncate">
-                            <button type="button" class="yd-transcription-row__play js-tx-play" title="${isAudio ? 'Reproduzir áudio' : 'Reproduzir vídeo'}: ${escapeHtml(title)}">${highlightEscaped(title, transcriptionViewTerm)}</button>
+                            <button type="button" class="yd-transcription-row__play js-tx-play" title="${isAudio ? 'Reproduzir áudio' : 'Reproduzir vídeo'}: ${escapeHtml(title)}">${highlightText(title, transcriptionViewTerm)}</button>
                         </h6>
                         <div class="yd-media-meta">
                             ${typeBadge}
@@ -2826,6 +2846,11 @@ $(document).ready(function() {
         $('#transcribeSelectedCount').text(`(${eligible})`);
         $('#transcribeSelectedBtn').prop('disabled', !eligible || transcriptionBatchBusy);
         $('#downloadZipCount').text(`(${zip})`);
+        const queued = queuedTranscriptions().length;
+        $('#cancelQueueCount').text(`(${queued})`);
+        $('#cancelTranscriptionQueueBtn')
+            .toggleClass('d-none', !queued && !transcriptionCancelBusy)
+            .prop('disabled', transcriptionCancelBusy || transcriptionBatchBusy);
         $('#downloadTranscriptionsZipBtn')
             .prop('disabled', !zip || transcriptionDownloadBusy)
             .attr('title', selected
@@ -2910,6 +2935,62 @@ $(document).ready(function() {
             onConfirm: () => transcribeBatch(eligible.map(transcriptionKey)),
         });
     });
+
+    // --- Cancelar fila ---
+
+    // A fila inteira, não só o que está no filtro.
+    function queuedTranscriptions() {
+        return currentTranscriptionMedia.filter(m => m.transcription_status === 'queued');
+    }
+
+    const cancelQueueModalEl = document.getElementById('cancelQueueModal');
+    const cancelQueueModal = new bootstrap.Modal(cancelQueueModalEl);
+
+    $('#cancelTranscriptionQueueBtn').on('click', () => {
+        const n = queuedTranscriptions().length;
+        if (!n) return;
+        $('#cancelQueueSummary').text(n === 1
+            ? '1 item que aguarda na fila será cancelado.'
+            : `${n} itens que aguardam na fila serão cancelados.`);
+        cancelQueueModal.show();
+    });
+
+    $('#confirmCancelQueueBtn').on('click', () => {
+        cancelQueueModal.hide();
+        cancelTranscriptionQueue();
+    });
+
+    async function cancelTranscriptionQueue() {
+        if (transcriptionCancelBusy) return;
+        const $btn = $('#cancelTranscriptionQueueBtn');
+        // Uma retranscrição cancelada volta a "ended" e pareceria concluída. As que
+        // já começaram seguem ativas na recarga e continuam sendo acompanhadas.
+        queuedTranscriptions().map(transcriptionKey)
+            .filter(key => retranscribingKeys.has(key))
+            .forEach(key => cancelledRetranscriptions.add(key));
+        transcriptionCancelBusy = true;
+        setButtonBusy($btn, true);
+        updateTranscriptionToolbar();
+        try {
+            const response = await libraryRequest('POST', '/transcription/queue/cancel');
+            const n = Number(response?.cancelled) || 0;
+            transcriptionNotice = n === 0 ? 'Nenhum item cancelado: a fila já tinha andado'
+                : n === 1 ? '1 item cancelado da fila' : `${n} itens cancelados da fila`;
+        } catch (error) {
+            console.error('Error cancelling transcription queue:', error);
+            if (error.status === 401) authenticate();
+            showToast(apiErrorMessage(error, 'Erro ao cancelar a fila de transcrição'), 'error');
+        }
+        transcriptionMutationSeq++;
+        transcriptionCancelBusy = false;
+        setButtonBusy($btn, false);
+        updateTranscriptionToolbar();
+        await loadTranscriptionMediaList();
+        // O botão some com a fila vazia: não deixa o foco do teclado perdido.
+        if ($btn.hasClass('d-none') && (document.activeElement === document.body || document.activeElement === $btn[0])) {
+            $('#transcriptionSelectAll').trigger('focus');
+        }
+    }
 
     function setButtonBusy($btn, busy) {
         $btn.attr('aria-busy', busy ? 'true' : null);
@@ -3129,7 +3210,7 @@ $(document).ready(function() {
                 $.ajax({ url: `${API_BASE_URL}/video/list-downloads`, method: 'GET', headers: getAuthHeaders() })
             ]);
             // Pedida antes de um envio/exclusão/recarga: o próximo tick resolve.
-            if (loadSeq !== transcriptionLoadSeq || mutation !== transcriptionMutationSeq) return;
+            if (transcriptionCancelBusy || loadSeq !== transcriptionLoadSeq || mutation !== transcriptionMutationSeq) return;
 
             // Mapa id|tipo -> mídia no servidor, a partir de ambas as listas.
             const serverByKey = new Map();
@@ -3175,6 +3256,10 @@ $(document).ready(function() {
             const key = transcriptionKey(media);
             const redone = retranscribingKeys.delete(key);
             const status = media.transcription_status;
+            if (status === 'ended' && cancelledRetranscriptions.has(key)) {
+                transcriptionBatch?.pending.delete(key);
+                return;
+            }
             if (status === 'ended' && isCurrentTranscription(media.id, media.mediaType)) reloadCurrentTranscriptionText();
             if (transcriptionBatch?.pending.delete(key)) {
                 if (status === 'ended') transcriptionBatch.ended++;
@@ -3185,8 +3270,10 @@ $(document).ready(function() {
             else if (status === 'ended') single.ended.push(media);
             else if (status === 'error') single.failed.push(media);
         });
+        cancelledRetranscriptions.clear();
 
-        const messages = [];
+        const messages = transcriptionNotice ? [transcriptionNotice] : [];
+        transcriptionNotice = '';
         const { ended, failed, redone } = single;
         if (ended.length) {
             messages.push(ended.length === 1 ? 'Transcrição concluída' : `${ended.length} transcrições concluídas`);
@@ -3484,14 +3571,6 @@ $(document).ready(function() {
     // ========================================
     // Album / music player
     // ========================================
-    function escapeHtml(str) {
-        return String(str == null ? '' : str)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
-    }
-
     function formatAlbumTime(seconds) {
         if (!isFinite(seconds) || seconds < 0) return '0:00';
         const m = Math.floor(seconds / 60);
@@ -3500,10 +3579,11 @@ $(document).ready(function() {
     }
 
     function albumCoverUrl(album, tracks) {
-        if (album && album.cover_url) return album.cover_url;
+        const own = safeImageUrl(album && album.cover_url);
+        if (own) return own;
         const first = (tracks || []).find(t => t.youtube_id) || (tracks || [])[0];
         if (first && first.youtube_id) {
-            return `https://i.ytimg.com/vi/${first.youtube_id}/hqdefault.jpg`;
+            return youtubeThumbUrl(first.youtube_id);
         }
         return null;
     }
@@ -3624,7 +3704,7 @@ $(document).ready(function() {
         albums.forEach(album => {
             const cover = albumCoverUrl(album);
             const artist = album.artist || 'Vários';
-            const tracks = album.track_count || 0;
+            const tracks = Number(album.track_count) || 0;
             const titleHtml = searchTerm
                 ? highlightText(album.name || '', searchTerm)
                 : escapeHtml(album.name || '');
@@ -4154,7 +4234,7 @@ $(document).ready(function() {
                 : '';
             const row = $(`
                 <div class="yd-album-track ${readyTrack ? 'is-ready' : ''} ${playing ? 'is-playing' : ''}" data-id="${escapeHtml(track.id)}">
-                    <span class="yd-album-track__num">${num}</span>
+                    <span class="yd-album-track__num">${escapeHtml(num)}</span>
                     <div class="yd-album-track__meta">
                         <span class="yd-album-track__title" title="${escapeHtml(title)}">${titleHtml}</span>
                         <span class="yd-album-track__artist" title="${escapeHtml(artistName || 'Artista desconhecido')}">${artistHtml}</span>
@@ -4357,8 +4437,8 @@ $(document).ready(function() {
         $('#albumTrackList .yd-album-track').removeClass('is-playing');
         $('#audioList .yd-media-item').removeClass('active');
         if (trackId) {
-            $(`#albumTrackList .yd-album-track[data-id="${trackId}"]`).addClass('is-playing');
-            $(`#audioList .yd-media-item[data-id="${trackId}"]`).addClass('active');
+            $(`#albumTrackList .yd-album-track[data-id="${CSS.escape(String(trackId))}"]`).addClass('is-playing');
+            $(`#audioList .yd-media-item[data-id="${CSS.escape(String(trackId))}"]`).addClass('active');
         }
     }
 
@@ -4718,19 +4798,19 @@ $(document).ready(function() {
         }
 
         folders.forEach(folder => {
-            const iconClass = folder.icon || 'folder2';
-            const colorStyle = folder.color ? `color: ${folder.color}` : 'color: var(--yd-warning)';
+            const iconClass = folderIconClass(folder.icon);
+            const colorStyle = `color: ${folderIconColor(folder.color)}`;
             // kind=album always; legacy playlist folders may still lack kind until restart backfill
             const isAlbum = folder.kind === 'album' ||
                 (folder.kind !== 'playlist' && (folder.icon === 'playlist' || folder.description === 'Playlist'));
             const playAlbumBtn = isAlbum
-                ? `<button class="btn btn-sm btn-outline-danger yd-action-btn play-album-btn" data-id="${folder.id}" title="Tocar álbum">
+                ? `<button class="btn btn-sm btn-outline-danger yd-action-btn play-album-btn" data-id="${escapeHtml(folder.id)}" title="Tocar álbum">
                        <i class="bi bi-play-fill"></i>
                    </button>`
                 : '';
 
             const item = $(`
-                <a href="#" class="yd-folder-item" data-id="${folder.id}">
+                <a href="#" class="yd-folder-item" data-id="${escapeHtml(folder.id)}">
                     <div class="d-flex w-100 align-items-center">
                         <div class="me-3">
                             <i class="bi bi-${iconClass} yd-folder-icon" style="${colorStyle}"></i>
@@ -4742,10 +4822,10 @@ $(document).ready(function() {
                         </div>
                         <div class="ms-2 yd-action-group">
                             ${playAlbumBtn}
-                            <button class="btn btn-sm btn-outline-secondary yd-action-btn edit-folder-btn" data-id="${folder.id}" title="Editar">
+                            <button class="btn btn-sm btn-outline-secondary yd-action-btn edit-folder-btn" data-id="${escapeHtml(folder.id)}" title="Editar">
                                 <i class="bi bi-pencil"></i>
                             </button>
-                            <button class="btn btn-sm btn-outline-danger yd-action-btn delete-folder-btn" data-id="${folder.id}" title="Excluir">
+                            <button class="btn btn-sm btn-outline-danger yd-action-btn delete-folder-btn" data-id="${escapeHtml(folder.id)}" title="Excluir">
                                 <i class="bi bi-trash"></i>
                             </button>
                         </div>
@@ -4834,7 +4914,7 @@ $(document).ready(function() {
             const isLast = index === folderPath.length - 1;
             const pathItem = $(`
                 <li class="breadcrumb-item ${isLast ? 'active' : ''}">
-                    ${isLast ? folder.name : `<a href="#" class="text-decoration-none breadcrumb-link">${folder.name}</a>`}
+                    ${isLast ? escapeHtml(folder.name) : `<a href="#" class="text-decoration-none breadcrumb-link">${escapeHtml(folder.name)}</a>`}
                 </li>
             `);
             if (!isLast) {
@@ -4936,11 +5016,11 @@ $(document).ready(function() {
             const isSelected = selectedItems.some(s => s.id === item.id && s.type === item.itemType);
 
             const element = $(`
-                <div class="yd-media-item folder-media-item ${isSelected ? 'selected' : ''}" data-id="${item.id}" data-type="${item.itemType}">
+                <div class="yd-media-item folder-media-item ${isSelected ? 'selected' : ''}" data-id="${escapeHtml(item.id)}" data-type="${item.itemType}">
                     <div class="d-flex w-100 align-items-center">
                         <div class="form-check me-2">
                             <input class="form-check-input item-checkbox" type="checkbox" ${isSelected ? 'checked' : ''}
-                                   data-id="${item.id}" data-type="${item.itemType}">
+                                   data-id="${escapeHtml(item.id)}" data-type="${item.itemType}">
                         </div>
                         <div class="me-3">
                             <div class="yd-media-thumb ${thumbClass}">
@@ -4948,24 +5028,24 @@ $(document).ready(function() {
                             </div>
                         </div>
                         <div class="flex-grow-1 min-width-0">
-                            <h6 class="yd-media-title text-truncate">${item.title || item.name}</h6>
+                            <h6 class="yd-media-title text-truncate">${escapeHtml(item.title || item.name)}</h6>
                             <div class="yd-media-meta">
                                 ${typeBadge}
                                 <span class="ms-2"><i class="bi bi-hdd me-1"></i>${formatFileSize(item.filesize)}</span>
                             </div>
                         </div>
                         <div class="ms-2 yd-action-group">
-                            <button class="btn btn-sm btn-success yd-action-btn play-item-btn" data-id="${item.id}" data-type="${item.itemType}" title="Reproduzir">
+                            <button class="btn btn-sm btn-success yd-action-btn play-item-btn" data-id="${escapeHtml(item.id)}" data-type="${item.itemType}" title="Reproduzir">
                                 <i class="bi bi-play-fill"></i>
                             </button>
                             ${item.transcription_status === 'ended' ? `
-                            <button class="btn btn-sm btn-outline-info yd-action-btn view-transcription-btn" data-id="${item.id}" data-type="${item.itemType}" title="Ver Transcrição">
+                            <button class="btn btn-sm btn-outline-info yd-action-btn view-transcription-btn" data-id="${escapeHtml(item.id)}" data-type="${item.itemType}" title="Ver Transcrição">
                                 <i class="bi bi-eye"></i>
                             </button>` : ''}
-                            <button class="btn btn-sm btn-outline-secondary yd-action-btn move-item-btn" data-id="${item.id}" data-type="${item.itemType}" title="Mover">
+                            <button class="btn btn-sm btn-outline-secondary yd-action-btn move-item-btn" data-id="${escapeHtml(item.id)}" data-type="${item.itemType}" title="Mover">
                                 <i class="bi bi-arrow-right-circle"></i>
                             </button>
-                            <button class="btn btn-sm btn-outline-warning yd-action-btn remove-from-folder-btn" data-id="${item.id}" data-type="${item.itemType}" title="Remover da pasta">
+                            <button class="btn btn-sm btn-outline-warning yd-action-btn remove-from-folder-btn" data-id="${escapeHtml(item.id)}" data-type="${item.itemType}" title="Remover da pasta">
                                 <i class="bi bi-x-circle"></i>
                             </button>
                         </div>
@@ -5064,11 +5144,11 @@ $(document).ready(function() {
             const isSelected = selectedItems.some(s => s.id === item.id && s.type === item.itemType);
 
             const element = $(`
-                <div class="yd-media-item unorganized-item ${isSelected ? 'selected' : ''}" data-id="${item.id}" data-type="${item.itemType}">
+                <div class="yd-media-item unorganized-item ${isSelected ? 'selected' : ''}" data-id="${escapeHtml(item.id)}" data-type="${item.itemType}">
                     <div class="d-flex w-100 align-items-center">
                         <div class="form-check me-2">
                             <input class="form-check-input item-checkbox" type="checkbox" ${isSelected ? 'checked' : ''}
-                                   data-id="${item.id}" data-type="${item.itemType}">
+                                   data-id="${escapeHtml(item.id)}" data-type="${item.itemType}">
                         </div>
                         <div class="me-3">
                             <div class="yd-media-thumb ${thumbClass}">
@@ -5076,21 +5156,21 @@ $(document).ready(function() {
                             </div>
                         </div>
                         <div class="flex-grow-1 min-width-0">
-                            <h6 class="yd-media-title text-truncate">${item.title || item.name}</h6>
+                            <h6 class="yd-media-title text-truncate">${escapeHtml(item.title || item.name)}</h6>
                             <div class="yd-media-meta">
                                 ${typeBadge}
                                 <span class="ms-2"><i class="bi bi-hdd me-1"></i>${formatFileSize(item.filesize)}</span>
                             </div>
                         </div>
                         <div class="ms-2 yd-action-group">
-                            <button class="btn btn-sm btn-success yd-action-btn play-item-btn" data-id="${item.id}" data-type="${item.itemType}" title="Reproduzir">
+                            <button class="btn btn-sm btn-success yd-action-btn play-item-btn" data-id="${escapeHtml(item.id)}" data-type="${item.itemType}" title="Reproduzir">
                                 <i class="bi bi-play-fill"></i>
                             </button>
                             ${item.transcription_status === 'ended' ? `
-                            <button class="btn btn-sm btn-outline-info yd-action-btn view-transcription-btn" data-id="${item.id}" data-type="${item.itemType}" title="Ver Transcrição">
+                            <button class="btn btn-sm btn-outline-info yd-action-btn view-transcription-btn" data-id="${escapeHtml(item.id)}" data-type="${item.itemType}" title="Ver Transcrição">
                                 <i class="bi bi-eye"></i>
                             </button>` : ''}
-                            <button class="btn btn-sm btn-danger yd-action-btn move-to-folder-btn" data-id="${item.id}" data-type="${item.itemType}" title="Mover para pasta">
+                            <button class="btn btn-sm btn-danger yd-action-btn move-to-folder-btn" data-id="${escapeHtml(item.id)}" data-type="${item.itemType}" title="Mover para pasta">
                                 <i class="bi bi-folder-plus"></i>
                             </button>
                         </div>
@@ -5248,7 +5328,7 @@ $(document).ready(function() {
         $('#moveItemType').val(itemType);
         $('#moveModalTitle').text('Mover Item');
         $('#moveItemTitle').text(item.title || item.name);
-        $('#moveItemDescription').html(`Mover "<span id="moveItemTitle" class="fw-bold">${item.title || item.name}</span>" para:`);
+        $('#moveItemDescription').html(`Mover "<span id="moveItemTitle" class="fw-bold">${escapeHtml(item.title || item.name)}</span>" para:`);
 
         try {
             // Load all folders with hierarchy
@@ -5291,15 +5371,15 @@ $(document).ready(function() {
             });
 
             for (const folder of (folders || [])) {
-                const iconClass = folder.icon || 'folder2';
+                const iconClass = folderIconClass(folder.icon);
                 const isCurrentFolder = folder.id === currentFolderIdOfItem;
                 const indent = level * 20; // 20px per level
 
                 const item = $(`
                     <a href="#" class="list-group-item list-group-item-action move-folder-option ${isCurrentFolder ? 'active' : ''}"
-                       data-folder-id="${folder.id}" style="padding-left: ${16 + indent}px;">
-                        <i class="bi bi-${iconClass} me-2" style="color: ${folder.color || 'var(--yd-warning)'}"></i>
-                        ${folder.name}
+                       data-folder-id="${escapeHtml(folder.id)}" style="padding-left: ${16 + indent}px;">
+                        <i class="bi bi-${iconClass} me-2" style="color: ${folderIconColor(folder.color)}"></i>
+                        ${escapeHtml(folder.name)}
                         ${isCurrentFolder ? '<span class="yd-badge yd-badge--pending ms-2">Atual</span>' : ''}
                     </a>
                 `);
@@ -5557,7 +5637,7 @@ $(document).ready(function() {
             const dl = activeDownloads.get(id);
             const progress = dl ? dl.progress : 0;
             const dlStatus = dl ? dl.status : 'downloading';
-            return `<span class="yd-status-badge" data-badge-id="${id}">${buildRingProgress(progress, dlStatus)}</span>`;
+            return `<span class="yd-status-badge" data-badge-id="${escapeHtml(id)}">${buildRingProgress(progress, dlStatus)}</span>`;
         }
         const badges = {
             'ready': '<span class="yd-badge yd-badge--ready"><i class="bi bi-check-circle me-1"></i>Pronto</span>',
@@ -5572,10 +5652,21 @@ $(document).ready(function() {
         return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }
 
+    // Recebe texto CRU e devolve HTML já escapado, com o termo em <mark>. A busca
+    // é feita antes do escape, para "amp" ou "<" não casarem com entidades.
     function highlightText(text, searchTerm) {
-        if (!searchTerm || !text) return text || '';
-        const regex = new RegExp(`(${escapeRegex(searchTerm)})`, 'gi');
-        return text.replace(regex, '<mark>$1</mark>');
+        if (!searchTerm) return escapeHtml(text);
+        return String(text ?? '').split(new RegExp(`(${escapeRegex(searchTerm)})`, 'gi'))
+            .map((part, i) => (i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)))
+            .join('');
+    }
+
+    // O trecho da busca vem escapado do servidor, com <mark>. Qualquer outra tag
+    // vira texto; as entidades ficam como estão.
+    function safeSnippetHtml(snippet) {
+        return String(snippet ?? '').split(/(<\/?mark>)/)
+            .map((part, i) => (i % 2 ? part : part.replace(/</g, '&lt;').replace(/>/g, '&gt;')))
+            .join('');
     }
 
     // Campos pesquisados em filterList para Áudios/Vídeos. Inclui keywords
@@ -5748,7 +5839,7 @@ $(document).ready(function() {
         const shown = entries.slice(0, max);
         const rest = entries.length - shown.length;
         const chips = shown.map((entry) => {
-            const n = entry.count || 0;
+            const n = Number(entry.count) || 0;
             const title = `${entry.name}: ${n} mídia${n === 1 ? '' : 's'}`;
             return categoryChip(entry, `<span class="yd-category-chip__count">${n}</span>`, title);
         }).join('');
@@ -6137,7 +6228,7 @@ $(document).ready(function() {
         }
         trailTarget.trails.forEach((trail) => {
             const already = (trail.contains || []).includes(mode);
-            const n = trail.item_count || 0;
+            const n = Number(trail.item_count) || 0;
             const row = $(`
                 <div class="list-group-item d-flex align-items-center gap-2 yd-add-trail-row">
                     <span class="yd-trail-dot" style="--yd-trail-color: ${safeColor(trail.color)}" aria-hidden="true"></span>
@@ -6440,8 +6531,8 @@ $(document).ready(function() {
     }
 
     function trailProgress(trail) {
-        const total = trail.item_count || 0;
-        const done = trail.completed_count || 0;
+        const total = Number(trail.item_count) || 0;
+        const done = Number(trail.completed_count) || 0;
         return { total, done, pct: total ? Math.round((done / total) * 100) : 0 };
     }
 
@@ -6496,7 +6587,7 @@ $(document).ready(function() {
         }
 
         trails.forEach((trail) => {
-            const titleHtml = term ? highlightText(escapeHtml(trail.name || ''), escapeHtml(rawTerm)) : escapeHtml(trail.name || '');
+            const titleHtml = term ? highlightText(trail.name || '', rawTerm) : escapeHtml(trail.name || '');
             const card = $(`
                 <button type="button" class="yd-trail-card" style="--yd-trail-color: ${safeColor(trail.color)}" data-id="${escapeHtml(trail.id)}">
                     <span class="yd-trail-card__accent" aria-hidden="true"></span>

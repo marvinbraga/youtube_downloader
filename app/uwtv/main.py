@@ -2053,6 +2053,48 @@ async def download_transcriptions(
     )
 
 
+@app.post("/transcription/queue/cancel")
+async def cancel_transcription_queue(token_data: dict = Depends(verify_token)):
+    """Cancela as transcrições que aguardam na fila.
+
+    A que já está em andamento ("started") continua, e retranscrições canceladas
+    voltam para "ended" com o texto anterior.
+    """
+    async with get_db_context() as session:
+        audios = await AudioRepository(session).get_by_transcription_status(["queued"])
+        videos = await VideoRepository(session).get_by_transcription_status(["queued"])
+        refs = [("audio", a.id) for a in audios] + [("video", v.id) for v in videos]
+
+    cancelled = 0
+    # Do fim para o começo: o worker consome pela frente e, assim, pega o
+    # mínimo de itens enquanto a fila é esvaziada.
+    for kind, media_id in reversed(refs):
+        try:
+            if await _cancel_if_queued(kind, media_id):
+                cancelled += 1
+        except Exception as exc:
+            logger.exception(f"Falha ao cancelar transcrição {media_id}: {exc}")
+
+    logger.info(f"Fila de transcrição cancelada: {cancelled} de {len(refs)} itens")
+    return {"cancelled": cancelled}
+
+
+async def _cancel_if_queued(kind: str, media_id: str) -> bool:
+    """Cancela o item só se ele ainda não começou a ser transcrito."""
+    info = await _get_media_info(kind, media_id)
+    if not info or info.get("transcription_status") != "queued":
+        return False
+    await _transcription_jobs.cancel((kind, media_id))
+    # Relê: o worker pode ter concluído entre a leitura e o cancelamento.
+    info = await _get_media_info(kind, media_id)
+    if not info or info.get("transcription_status") not in _IN_FLIGHT_STATES:
+        return False
+    await _settle_unfinished_transcription(
+        kind, media_id, info.get("transcription_path")
+    )
+    return True
+
+
 @app.get("/audio/transcription/{file_id}")
 async def get_transcription(
     file_id: str,

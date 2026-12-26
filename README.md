@@ -465,6 +465,7 @@ Main features:
 - **Transcriptions tab**:
   - Search by title or inside the transcribed text, combined with filters by media type, category (including "Sem categoria") and "Transcrito" (Todos/Sim/Não). The "Transcrito" options show live counts for the current search and filters.
   - Batch actions: select rows, or every filtered media at once, then transcribe the selection (after a confirmation with the amount, provider and language) or download the transcriptions as a `.zip`. Without a selection, the `.zip` has every transcribed media in the filtered list.
+  - "Cancelar fila" cancels every media still waiting in the transcription queue; the one in progress continues and existing texts are kept.
   - Each row can be transcribed, viewed, downloaded as `<slug of the media file name>.md` or transcribed again. The current text is only replaced when the new transcription succeeds.
   - Failed transcriptions show a "Falhou" badge, the recorded reason and a "Tentar novamente" button.
   - The list is drawn in blocks while scrolling, and the status of every queued media is refreshed automatically. The transcription viewer above it is collapsible and starts collapsed (the state is kept in `localStorage`).

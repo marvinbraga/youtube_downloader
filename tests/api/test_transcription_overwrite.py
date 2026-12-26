@@ -567,3 +567,53 @@ def test_get_with_media_type_does_not_fall_back_to_the_other(client, downloads):
 
     resp = client.get("/audio/transcription/m1", params={"media_type": "video"})
     assert resp.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Cancel the whole queue
+# ---------------------------------------------------------------------------
+
+
+def test_cancel_queue_keeps_running_job_and_old_text(
+    client, downloads, tasks, provider
+):
+    add(downloads, "audio", "running")
+    add(downloads, "audio", "waiting")
+    add(downloads, "video", "m1", status="ended", old=OLD)
+    add(downloads, "audio", "done", status="ended", old="pronto")
+    post(client, "audio", "running")
+    post(client, "audio", "waiting")
+    post(client, "video", overwrite=True)
+
+    def during():
+        provider.during = None
+        resp = client.post("/transcription/queue/cancel")
+        assert resp.json() == {"cancelled": 2}
+
+    provider.during = during
+    for task in tasks:
+        task()
+
+    assert row("audio", "running")[0] == "ended"
+    assert files(downloads, "audio", "running") == {"media.md": NEW}
+    assert row("audio", "waiting") == ("none", "", None)
+    assert files(downloads, "audio", "waiting") == {}
+    assert_old_kept(downloads, "video")
+    assert row("audio", "done")[0] == "ended"
+
+
+def test_cancelled_item_can_be_queued_again(client, downloads, tasks, provider):
+    add(downloads, "audio")
+    post(client, "audio")
+    assert client.post("/transcription/queue/cancel").json() == {"cancelled": 1}
+    assert client.post("/transcription/queue/cancel").json() == {"cancelled": 0}
+
+    post(client, "audio")
+    for task in tasks:
+        task()
+    assert row("audio")[0] == "ended"
+    assert len(tasks) == 2
+
+
+def test_cancel_queue_requires_auth(raw_client):
+    assert raw_client.post("/transcription/queue/cancel").status_code in (401, 403)

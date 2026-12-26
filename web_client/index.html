@@ -766,6 +766,10 @@
                                 <i class="bi bi-file-earmark-zip"></i>
                                 Baixar .zip <span id="downloadZipCount"></span>
                             </button>
+                            <button type="button" class="btn btn-sm btn-outline-danger d-none" id="cancelTranscriptionQueueBtn">
+                                <i class="bi bi-x-circle"></i>
+                                Cancelar fila <span id="cancelQueueCount"></span>
+                            </button>
                         </div>
                     </div>
                     <div class="alert d-none yd-batch-result" id="transcriptionBatchResult">
@@ -946,6 +950,35 @@
                     </button>
                     <button type="button" class="btn btn-danger" id="transcribeConfirmBtn">
                         <i class="bi bi-file-text me-1"></i><span id="transcribeConfirmBtnLabel">Transcrever</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Cancel Transcription Queue Modal -->
+    <div class="modal fade" id="cancelQueueModal" tabindex="-1" aria-labelledby="cancelQueueTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="cancelQueueTitle">
+                        <i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>Cancelar fila de transcrição
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="fw-bold mb-2" id="cancelQueueSummary"></p>
+                    <ul class="mb-0">
+                        <li>A transcrição em andamento continua até o fim.</li>
+                        <li>Os textos já existentes são mantidos.</li>
+                    </ul>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
+                        <i class="bi bi-x-lg me-1"></i>Voltar
+                    </button>
+                    <button type="button" class="btn btn-danger" id="confirmCancelQueueBtn">
+                        <i class="bi bi-x-circle me-1"></i>Cancelar fila
                     </button>
                 </div>
             </div>

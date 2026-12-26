@@ -538,6 +538,15 @@ Download finished transcriptions as a ZIP file.
 
 **Errors:** `404` none of the items has a transcription; `422` empty list, more than 2000 items or invalid `media_type`.
 
+#### POST /transcription/queue/cancel
+
+Cancel every transcription waiting in the queue (`queued`). The one already running (`started`) continues. A cancelled re-transcription goes back to `ended` with its previous text; the others go back to `none`.
+
+**Response:**
+```json
+{"cancelled": 12}
+```
+
 #### GET /audio/transcription/{file_id}
 
 Get transcription file content (audio or video).

@@ -665,10 +665,9 @@
                     <div class="col-md-6">
                         <label class="form-label" for="transcriptionProvider"><i class="bi bi-translate me-1"></i>Provedor de Transcrição</label>
                         <select class="form-select" id="transcriptionProvider">
+                            <!-- A API também aceita openai, fast e local, mas a imagem não traz os
+                                 pacotes deles. Ao instalá-los, devolva a opção aqui. -->
                             <option value="groq" selected>Groq (Whisper) - Rápido</option>
-                            <option value="openai">OpenAI (Whisper) - Preciso</option>
-                            <option value="fast">FasterWhisper - Local</option>
-                            <option value="local">Whisper Local</option>
                         </select>
                     </div>
                     <div class="col-md-6">

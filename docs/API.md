@@ -471,7 +471,7 @@ Queue a transcription for an audio or video. Transcriptions run in a dedicated e
 | `media_type` | string | No | `audio` or `video`: look only at that type (an audio and a video can share the same ID). Omitted: audio, then video, then a search on disk |
 | `overwrite` | boolean | No | Default `false`. `true` transcribes again an item that already has a transcription |
 
-**Providers:** `groq` (default), `openai`, `fast`, `local`
+**Providers:** `groq` (default), `openai`, `fast`, `local`. Only `groq` works out of the box: the packages of the others are not installed, so those transcriptions end in `error`. The web client offers only `groq`.
 
 **Language:** language code string, default `pt`.
 

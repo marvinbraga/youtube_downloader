@@ -9,7 +9,9 @@ services:
     image: youtube-downloader:latest
     restart: unless-stopped
     ports:
-      - "${APP_PORT:-8000}:8000"
+      # Only this computer by default: the web client credentials are public.
+      # Set APP_BIND=0.0.0.0 in .env to accept other devices.
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8000}:8000"
     env_file:
       - .env
     environment:
@@ -110,8 +112,9 @@ services:
       - "--providers.docker.exposedbydefault=false"
       - "--entrypoints.web.address=:80"
     ports:
-      - "80:80"
-      - "58080:8080"
+      # Same restriction as the app: this proxy also leads to it.
+      - "${APP_BIND:-127.0.0.1}:80:80"
+      - "${APP_BIND:-127.0.0.1}:58080:8080"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     healthcheck:

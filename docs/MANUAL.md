@@ -88,7 +88,7 @@ Requisitos: Docker com Compose e Git. O FFmpeg e o Node.js já vêm na imagem.
 
 5. Abra <http://localhost:8000>. O selo **Conectado**, no topo, confirma que está tudo certo.
 
-> **Use a porta 8000, no mesmo computador.** O web client chama sempre `http://localhost:8000`. Com outra porta em `APP_PORT`, ou aberto a partir de outro aparelho, ele não encontra o servidor. Para mudar isso, altere `API_BASE_URL` no início de `web_client/js/app.js` e reconstrua a imagem.
+> **Use a porta 8000, no mesmo computador.** O web client chama sempre `http://localhost:8000`. Com outra porta em `APP_PORT`, ou aberto a partir de outro aparelho, ele não encontra o servidor. Para mudar isso, altere `API_BASE_URL` no início de `web_client/js/app.js` e reconstrua a imagem. Para outros aparelhos, veja também [Segurança](#13-segurança).
 
 ### 2.2. Sem Docker
 
@@ -97,7 +97,7 @@ Requisitos: Python 3.10 a 3.12, [uv](https://docs.astral.sh/uv/), FFmpeg e Node.
 ```bash
 uv sync
 cp .env.example .env     # preencha SECRET_KEY e GROQ_API_KEY
-uv run uvicorn app.uwtv.main:app --host 0.0.0.0 --port 8000
+uv run uvicorn app.uwtv.main:app --host 127.0.0.1 --port 8000
 ```
 
 ### 2.3. Configurações do `.env`
@@ -265,7 +265,7 @@ Se o vídeo já estiver em uma coleção, ele muda de lugar. Na mesma janela, **
 
 ### 7.1. Transcrever uma mídia
 
-1. Escolha o **provedor** e o **idioma falado** na mídia.
+1. Escolha o **idioma falado** na mídia.
 2. Clique no botão vermelho da linha.
 3. Acompanhe o status:
 
@@ -279,7 +279,7 @@ Se o vídeo já estiver em uma coleção, ele muda de lugar. Na mesma janela, **
 
 As transcrições são feitas uma por vez. Você pode fechar a página: a fila continua no servidor.
 
-> **Provedores.** Na instalação padrão, só o **Groq** funciona. OpenAI, FasterWhisper e Whisper Local aparecem na lista, mas dependem de pacotes que não vêm instalados, e a transcrição falha se forem escolhidos.
+> **Provedor.** As transcrições usam o **Groq**. A API também aceita OpenAI, FasterWhisper e Whisper local, mas os pacotes deles não vêm instalados e, por isso, não aparecem na tela.
 >
 > O Groq é um serviço externo: o áudio é enviado a ele, e o uso está sujeito aos limites e preços da sua conta.
 
@@ -505,13 +505,8 @@ docker compose start app
 O sistema foi feito para uso pessoal, em um computador ou rede de confiança.
 
 - **Não o exponha à internet como está.** O web client usa uma credencial padrão, que é pública no código. Quem alcançar a porta 8000 pode ver, baixar e excluir as suas mídias.
-- **Atenção à rede local.** Por padrão, a porta aceita conexões de outros aparelhos da rede. Para aceitar só do próprio computador, troque em `docker-compose.yml`:
-
-  ```yaml
-  ports:
-    - "127.0.0.1:${APP_PORT:-8000}:8000"
-  ```
-
+- **O acesso é só deste computador.** Com Docker, as portas publicadas (8000, 80 e 58080) aceitam apenas conexões locais. Para abri-las a outros aparelhos da rede, defina `APP_BIND=0.0.0.0` no `.env` e execute `docker compose up -d`, ciente do risco acima.
+- **Sem Docker**, use `--host 127.0.0.1` ao iniciar o servidor. Com `0.0.0.0`, ele aceita conexões de toda a rede.
 - **`AUTHORIZED_CLIENTS`** define pares `cliente:segredo` aceitos pela API. Quando preenchida, só eles valem. Para continuar usando o web client, inclua o par configurado em `web_client/js/app.js`. Como esse arquivo é entregue a qualquer visitante, o segredo dele não protege contra quem consegue abrir a página.
 - **Nunca publique** `.env`, `cookies/`, `data/` ou os backups.
 
@@ -530,7 +525,7 @@ Baixe apenas conteúdo que você tem o direito de guardar, respeitando os direit
 | O download falha | Teste o endereço no navegador. Se o vídeo for restrito, configure os [cookies](#24-cookies-para-conteúdo-restrito); se já usa, exporte-os de novo, pois expiram |
 | Baixou só um vídeo da playlist | O endereço tinha `watch?v=`. Use o formato `playlist?list=...` |
 | A playlist é recusada | Ela tem mais de 500 itens. Aumente `MAX_PLAYLIST_ENTRIES` no `docker-compose.yml` |
-| A transcrição falha logo no início | Escolha o provedor **Groq** e confira `GROQ_API_KEY` no `.env` |
+| A transcrição falha logo no início | Confira `GROQ_API_KEY` no `.env` |
 | A transcrição falha por limite | Aguarde e clique em **Tentar novamente**, ou envie lotes menores |
 | O texto saiu em outro idioma ou confuso | Escolha o idioma falado na mídia e use **Transcrever novamente** |
 | "Continuar assistindo" sumiu | O progresso é salvo por navegador. Veja se é o mesmo e se os dados do site foram limpos |

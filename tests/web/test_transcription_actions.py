@@ -37,13 +37,12 @@ def test_transcribe_sends_the_chosen_options(web):
     web.api.videos = [media("v1")]
     web.api.on("POST", "/audio/transcribe", queue_media(web.api))
     web.open("transcription")
-    web.page.select_option("#transcriptionProvider", "openai")
     web.page.select_option("#transcriptionLanguage", "en")
     web.action("start", "v1", "video").click()
     expect(web.row("v1", "video").locator(".js-tx-status")).to_have_text("Aguardando")
     expect(web.toast).to_have_text("Adicionado à fila de transcrição.")
     assert [c.body for c in web.api.sent("POST", "/audio/transcribe")] == [
-        {**ref("v1", "video"), "provider": "openai", "language": "en"}
+        {**ref("v1", "video"), "provider": "groq", "language": "en"}
     ]
 
 

@@ -1,4 +1,4 @@
-"""Schema + repository contract for ``transcription_error``."""
+"""Schema + repository contract for the transcription failure/queue columns."""
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -7,6 +7,12 @@ from app.db.database import _apply_schema_migrations
 from app.db.models import Audio, Base, Video
 from app.db.repositories import AudioRepository, VideoRepository
 
+NEW_COLUMNS = (
+    "transcription_error",
+    "transcription_provider",
+    "transcription_language",
+    "transcription_queued_at",
+)
 BOTH = pytest.mark.parametrize(
     "model,repository", [(Audio, AudioRepository), (Video, VideoRepository)]
 )
@@ -14,22 +20,29 @@ BOTH = pytest.mark.parametrize(
 
 @pytest.mark.anyio
 @BOTH
-async def test_migration_adds_nullable_column_once(model, repository):
+async def test_migration_adds_nullable_columns_to_old_table(model, repository):
     table = model.__tablename__
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-            await conn.exec_driver_sql(
-                f"ALTER TABLE {table} DROP COLUMN transcription_error"
-            )
+        async with AsyncSession(engine) as session:
+            session.add(model(id="old", title="T", name="T"))
+            await session.commit()
+        async with engine.begin() as conn:
+            for column in NEW_COLUMNS:
+                await conn.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN {column}")
             await _apply_schema_migrations(conn)
             await _apply_schema_migrations(conn)
             info = await conn.exec_driver_sql(f"PRAGMA table_info({table})")
             columns = {row[1]: row for row in info.fetchall()}
+            old_row = await conn.exec_driver_sql(
+                f"SELECT {', '.join(NEW_COLUMNS)} FROM {table} WHERE id = 'old'"
+            )
+            assert old_row.fetchone() == (None,) * len(NEW_COLUMNS)
     finally:
         await engine.dispose()
-    assert columns["transcription_error"][3] == 0  # nullable
+    assert all(columns[column][3] == 0 for column in NEW_COLUMNS)  # nullable
 
 
 @pytest.mark.anyio

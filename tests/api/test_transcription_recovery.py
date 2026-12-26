@@ -18,11 +18,17 @@ These exercise the reusable core directly (asyncio.run) and do NOT use the
 """
 
 import asyncio
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import app.uwtv.main as main
+from app.db.models import Audio, Video
 from app.services.transcription.errors import INTERRUPTED_MESSAGE
 from app.uwtv.main import EnqueueOutcome
+
+
+def _pending(model, media_id: str, status: str):
+    return model(id=media_id, transcription_status=status, modified_date=datetime.now())
 
 
 def _audio_row(status: str):
@@ -92,8 +98,8 @@ def test_enqueue_queued_with_force_submits():
 
     assert result.outcome is EnqueueOutcome.SUBMITTED
     submit.assert_called_once()
-    # Item re-marked "queued" before submit.
-    update_status.assert_awaited_with("audio-1", "queued")
+    # Already "queued": the row keeps its original options and queue position.
+    update_status.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -105,12 +111,8 @@ def test_enqueue_queued_with_force_submits():
 def test_recover_marks_started_error_and_resubmits_queued():
     # One audio orphan in "started" (in-flight when the process died) and one
     # video orphan in "queued" (never started; only lost the in-memory queue).
-    audio_obj = MagicMock(
-        id="audio-1", transcription_status="started", transcription_path=""
-    )
-    video_obj = MagicMock(
-        id="video-1", transcription_status="queued", transcription_path=None
-    )
+    audio_obj = _pending(Audio, "audio-1", "started")
+    video_obj = _pending(Video, "video-1", "queued")
 
     audio_repo = MagicMock()
     audio_repo.get_by_transcription_status = AsyncMock(return_value=[audio_obj])
@@ -172,8 +174,8 @@ def test_recover_marks_started_error_and_resubmits_queued():
 
 
 def test_recover_isolates_per_item_failure():
-    a1 = MagicMock(id="audio-1", transcription_status="queued", transcription_path="")
-    a2 = MagicMock(id="audio-2", transcription_status="queued", transcription_path="")
+    a1 = _pending(Audio, "audio-1", "queued")
+    a2 = _pending(Audio, "audio-2", "queued")
 
     audio_repo = MagicMock()
     audio_repo.get_by_transcription_status = AsyncMock(return_value=[a1, a2])

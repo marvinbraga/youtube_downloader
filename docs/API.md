@@ -488,6 +488,8 @@ Queue a transcription for an audio or video. Transcriptions run in a dedicated e
 
 If a transcription is already queued or running, `status` is `processing` with `message` `"A transcrição já está em andamento"`. If it already exists, `status` is `success` with `message` `"Transcrição já existe"`.
 
+**Server restart:** items still `queued` go back to the queue in the order they were submitted, with the `provider` and `language` of each submission. An item that was `started` becomes `error`.
+
 **Overwrite:** the current `.md` is replaced only when the new transcription succeeds, and stays readable meanwhile through `GET /audio/transcription/{file_id}`. If the new one fails, is incomplete or empty, is cancelled, or the server restarts, the item goes back to `ended` with the previous file. `overwrite` does not restart an item that is already `queued` or `started`.
 
 **Errors:** `404` audio/video not found.

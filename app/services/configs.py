@@ -133,12 +133,10 @@ TRANSCRIPTION_CONCURRENCY = int(os.getenv("TRANSCRIPTION_CONCURRENCY", "2"))
 # allows up to 5000.
 MAX_PLAYLIST_ENTRIES = int(os.getenv("MAX_PLAYLIST_ENTRIES", "500"))
 
-# Provider/idioma usados quando a transcrição é (re)enfileirada sem um pedido
-# HTTP explícito — notadamente a RECUPERAÇÃO DE FILA NO STARTUP. O provider e o
-# idioma NÃO são persistidos no banco junto do item, então itens recuperados
-# após um restart do servidor são re-submetidos usando estes defaults. Para
-# escolher provider/idioma diferentes, refaça a transcrição via
-# POST /audio/transcribe (que aceita provider/language no corpo).
+# Provider/idioma usados na RECUPERAÇÃO DE FILA NO STARTUP quando o item não tem
+# os seus: cada envio grava provider e idioma junto do status "queued", e a
+# recuperação os reutiliza. Estes defaults cobrem só itens enfileirados antes de
+# essas colunas existirem ou com um provider que não é mais reconhecido.
 DEFAULT_TRANSCRIPTION_PROVIDER = os.getenv(
     "DEFAULT_TRANSCRIPTION_PROVIDER", "groq"
 ).strip()

@@ -520,6 +520,9 @@ class AudioDownloadManager:
         status: str,
         transcription_path: Optional[str] = None,
         error: Optional[str] = None,
+        *,
+        provider: Optional[str] = None,
+        language: Optional[str] = None,
     ) -> bool:
         """Atualiza o status de transcrição de um áudio"""
         if status not in ["none", "queued", "started", "ended", "error"]:
@@ -529,7 +532,12 @@ class AudioDownloadManager:
         async with get_db_context() as session:
             repo = AudioRepository(session)
             result = await repo.update_transcription_status(
-                audio_id, status, transcription_path, error
+                audio_id,
+                status,
+                transcription_path,
+                error,
+                provider=provider,
+                language=language,
             )
             if result:
                 logger.info(
@@ -1436,6 +1444,9 @@ class VideoDownloadManager:
         status: str,
         transcription_path: Optional[str] = None,
         error: Optional[str] = None,
+        *,
+        provider: Optional[str] = None,
+        language: Optional[str] = None,
     ) -> bool:
         """Atualiza o status de transcrição de um vídeo"""
         if status not in ["none", "queued", "started", "ended", "error"]:
@@ -1445,7 +1456,12 @@ class VideoDownloadManager:
         async with get_db_context() as session:
             repo = VideoRepository(session)
             result = await repo.update_transcription_status(
-                video_id, status, transcription_path, error
+                video_id,
+                status,
+                transcription_path,
+                error,
+                provider=provider,
+                language=language,
             )
             if result:
                 logger.info(

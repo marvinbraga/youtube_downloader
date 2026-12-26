@@ -124,6 +124,32 @@ async def load_media(
     return loaded
 
 
+def _transcription_status_values(
+    status: str,
+    transcription_path: Optional[str],
+    error: Optional[str],
+    provider: Optional[str],
+    language: Optional[str],
+) -> dict[str, object]:
+    """Colunas de uma mudança de status, gravadas em um único UPDATE.
+
+    ``error`` só vale com "error"; qualquer outro status o limpa. Provedor,
+    idioma e momento do envio são gravados junto com "queued" e ficam intactos
+    nos demais status.
+    """
+    values: dict[str, object] = {
+        "transcription_status": status,
+        "transcription_error": error if status == "error" else None,
+    }
+    if transcription_path is not None:
+        values["transcription_path"] = transcription_path
+    if status == "queued":
+        values["transcription_provider"] = provider
+        values["transcription_language"] = language
+        values["transcription_queued_at"] = datetime.now()
+    return values
+
+
 class AudioRepository:
     """Repositório para operações de áudio no banco de dados"""
 
@@ -222,18 +248,17 @@ class AudioRepository:
         status: str,
         transcription_path: Optional[str] = None,
         error: Optional[str] = None,
+        *,
+        provider: Optional[str] = None,
+        language: Optional[str] = None,
     ) -> Optional[Audio]:
         """Atualiza o status de transcrição de um áudio"""
-        update_data = {
-            "transcription_status": status,
-            # Só existe enquanto o status é "error"; qualquer outro o limpa.
-            "transcription_error": error if status == "error" else None,
-            "modified_date": datetime.now(),
-        }
-        if transcription_path is not None:
-            update_data["transcription_path"] = transcription_path
-
-        return await self.update(audio_id, **update_data)
+        return await self.update(
+            audio_id,
+            **_transcription_status_values(
+                status, transcription_path, error, provider, language
+            ),
+        )
 
     async def complete_download(
         self, audio_id: str, path: str, directory: str, filesize: int
@@ -443,18 +468,17 @@ class VideoRepository:
         status: str,
         transcription_path: Optional[str] = None,
         error: Optional[str] = None,
+        *,
+        provider: Optional[str] = None,
+        language: Optional[str] = None,
     ) -> Optional[Video]:
         """Atualiza o status de transcrição de um vídeo"""
-        update_data = {
-            "transcription_status": status,
-            # Só existe enquanto o status é "error"; qualquer outro o limpa.
-            "transcription_error": error if status == "error" else None,
-            "modified_date": datetime.now(),
-        }
-        if transcription_path is not None:
-            update_data["transcription_path"] = transcription_path
-
-        return await self.update(video_id, **update_data)
+        return await self.update(
+            video_id,
+            **_transcription_status_values(
+                status, transcription_path, error, provider, language
+            ),
+        )
 
     async def update_folder(
         self, video_id: str, folder_id: Optional[str]

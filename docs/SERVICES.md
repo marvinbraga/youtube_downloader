@@ -81,7 +81,7 @@ class AudioDownloadManager:
 | `get_all_audios` | - | `list` | List all audios |
 | `register_audio_for_download` | `url: str` | `str` | Register audio with pending status |
 | `download_audio_with_status_async` | `audio_id, url, sse_manager` | `str` | Execute download with progress |
-| `update_transcription_status` | `audio_id, status, path` | `bool` | Update transcription state |
+| `update_transcription_status` | `audio_id, status, path=None, error=None, *, provider=None, language=None` | `bool` | Update transcription state |
 | `delete_audio` | `audio_id: str` | `bool` | Delete audio and files |
 
 **Download Process:**

@@ -235,6 +235,13 @@ async def _apply_schema_migrations(conn) -> None:
         await _add_column_if_missing(conn, table, "last_played_at", "DATETIME", cols)
         # Motivo da última falha de transcrição (null fora do status "error")
         await _add_column_if_missing(conn, table, "transcription_error", "TEXT", cols)
+        # Opções e momento do envio, para restaurar a fila após um restart
+        for column, ddl in (
+            ("transcription_provider", "VARCHAR(50)"),
+            ("transcription_language", "VARCHAR(50)"),
+            ("transcription_queued_at", "DATETIME"),
+        ):
+            await _add_column_if_missing(conn, table, column, ddl, cols)
 
 
 async def _backfill_playlist_video_track_numbers(conn) -> None:

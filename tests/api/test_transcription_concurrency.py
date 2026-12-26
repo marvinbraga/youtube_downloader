@@ -80,4 +80,6 @@ def test_enqueue_sets_status_queued(client):
     assert response.json()["status"] == "processing"
 
     # The row must have been marked "queued" at enqueue time (not "started").
-    update_status.assert_awaited_once_with("audio-uuid-123", "queued")
+    update_status.assert_awaited_once_with(
+        "audio-uuid-123", "queued", provider="groq", language="pt"
+    )

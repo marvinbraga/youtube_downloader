@@ -178,6 +178,17 @@ class Audio(Base):
         String(1000), nullable=False, default=""
     )
     transcription_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Pedido que colocou o item na fila; usado para restaurá-la após um restart.
+    # Uso interno: fora do to_dict.
+    transcription_provider: Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True
+    )
+    transcription_language: Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True
+    )
+    transcription_queued_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True
+    )
 
     # Organização
     folder_id: Mapped[Optional[str]] = mapped_column(
@@ -299,6 +310,17 @@ class Video(Base):
         String(1000), nullable=True
     )
     transcription_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Pedido que colocou o item na fila; usado para restaurá-la após um restart.
+    # Uso interno: fora do to_dict.
+    transcription_provider: Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True
+    )
+    transcription_language: Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True
+    )
+    transcription_queued_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True
+    )
 
     # Organização
     folder_id: Mapped[Optional[str]] = mapped_column(

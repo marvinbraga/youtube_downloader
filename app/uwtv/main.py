@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional, List, Tuple
+from typing import Any, Dict, Iterable, Optional, List, Tuple, Union
 
 from fastapi import FastAPI, HTTPException, Depends, Query, BackgroundTasks, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -107,7 +107,7 @@ from app.db.database import (
     get_db_context,
     recompute_album_artists_from_tracks,
 )
-from app.db.models import Folder, Video
+from app.db.models import Audio, Folder, Video
 from app.db.repositories import (
     FolderRepository,
     AudioRepository,
@@ -497,8 +497,10 @@ async def enqueue_transcription(
       * Se já "queued"/"started" -> ``IN_PROGRESS``, também com ``overwrite``. A
         recuperação passa ``force=True`` para PULAR essa guarda: itens órfãos
         estão justamente em "queued"/"started".
-      * Caso contrário: marca "queued", monta a task e submete ao executor;
-        retorna ``SUBMITTED`` com o ``transcription_file``.
+      * Caso contrário: marca "queued" junto com provider e idioma, monta a task
+        e submete ao executor; retorna ``SUBMITTED`` com o
+        ``transcription_file``. Com ``force`` em item já "queued", a linha não é
+        regravada: mantém as opções e a posição do envio original.
       * ``defer_download`` deixa o download da mídia S3 para o worker (lote).
     """
     info: Optional[Dict[str, Any]] = None
@@ -606,8 +608,16 @@ async def enqueue_transcription(
         # O item entra como "queued"; só vira "started" dentro de
         # transcribe_task, quando um worker do executor pega a tarefa.
         if info:
-            extra = (unregistered_path,) if unregistered_path else ()
-            await _set_transcription_status(kind, info["id"], "queued", *extra)
+            if not (force and info.get("transcription_status") == "queued"):
+                extra = (unregistered_path,) if unregistered_path else ()
+                await _set_transcription_status(
+                    kind,
+                    info["id"],
+                    "queued",
+                    *extra,
+                    provider=provider,
+                    language=language,
+                )
             marked_queued = True
 
         # Se já houver TRANSCRIPTION_CONCURRENCY transcrições rodando, esta
@@ -656,6 +666,25 @@ def _cleanup_tempfile(path: Path) -> None:
 _PENDING_TRANSCRIPTION_STATES = list(_IN_FLIGHT_STATES)
 
 
+def _recovery_options(media: Union[Audio, Video]) -> Tuple[str, str]:
+    """Provider e idioma do envio original; o que faltar cai no default.
+
+    Falta em linhas enfileiradas antes de as colunas existirem; um provider
+    desconhecido (removido do enum) também cai no default.
+    """
+    provider = media.transcription_provider
+    try:
+        provider = TranscriptionProvider(provider).value
+    except ValueError:
+        if provider:
+            logger.warning(
+                f"Recuperação de fila: provider '{provider}' de {media.id} "
+                f"desconhecido; usando '{DEFAULT_TRANSCRIPTION_PROVIDER}'"
+            )
+        provider = DEFAULT_TRANSCRIPTION_PROVIDER
+    return provider, media.transcription_language or DEFAULT_TRANSCRIPTION_LANGUAGE
+
+
 async def recover_pending_transcriptions() -> int:
     """Recupera transcrições órfãs no startup.
 
@@ -664,9 +693,10 @@ async def recover_pending_transcriptions() -> int:
       * com transcrição anterior registrada e em disco (era uma retranscrição):
         volta para "ended" com o .md antigo, sem re-enfileirar.
       * ``queued`` (nunca chegou a rodar; só perdeu a fila in-memory): re-enfileira
-        com ``enqueue_transcription(..., force=True)`` e os defaults
-        ``DEFAULT_TRANSCRIPTION_PROVIDER`` / ``DEFAULT_TRANSCRIPTION_LANGUAGE``
-        (provider/idioma NÃO são persistidos por item).
+        com ``enqueue_transcription(..., force=True)`` e o provider/idioma do
+        envio original (ver ``_recovery_options``), na ordem em que os itens
+        foram enviados, áudios e vídeos juntos. A linha não é regravada, então
+        a ordem e as opções sobrevivem a restarts seguidos.
       * ``started`` (worker em voo quando o processo morreu — OOM, kill, crash):
         NÃO re-enfileira. Marca ``error`` com o motivo, para a UI tostar e
         voltar a "Não transcrito". Re-submeter um job que já OOM-matou o container
@@ -679,51 +709,41 @@ async def recover_pending_transcriptions() -> int:
     ``queued`` foram de fato re-submetidos (órfãos ``started`` não entram na
     contagem).
     """
-    provider = DEFAULT_TRANSCRIPTION_PROVIDER
-    language = DEFAULT_TRANSCRIPTION_LANGUAGE
-
     try:
         async with get_db_context() as session:
-            audio_repo = AudioRepository(session)
-            video_repo = VideoRepository(session)
-            pending_audios = await audio_repo.get_by_transcription_status(
+            audios = await AudioRepository(session).get_by_transcription_status(
                 _PENDING_TRANSCRIPTION_STATES
             )
-            pending_videos = await video_repo.get_by_transcription_status(
+            videos = await VideoRepository(session).get_by_transcription_status(
                 _PENDING_TRANSCRIPTION_STATES
             )
-            # Materializa apenas os campos necessários antes de fechar a sessão.
-            audio_items = [
-                (a.id, a.transcription_status, a.transcription_path)
-                for a in pending_audios
-            ]
-            video_items = [
-                (v.id, v.transcription_status, v.transcription_path)
-                for v in pending_videos
-            ]
     except Exception as exc:
         logger.exception(
             f"Recuperação de fila: falha ao listar transcrições pendentes: {exc}"
         )
         return 0
 
-    total_pending = len(audio_items) + len(video_items)
-    if total_pending == 0:
+    pending = [*audios, *videos]
+    if not pending:
         logger.info("Recuperação de fila: nenhuma transcrição pendente encontrada.")
         return 0
 
+    # Linhas enfileiradas antes de a coluna existir não têm o momento do envio;
+    # nelas, modified_date é a melhor aproximação.
+    pending.sort(key=lambda m: m.transcription_queued_at or m.modified_date)
+
     logger.info(
-        f"Recuperação de fila: {total_pending} transcrição(ões) pendente(s) "
-        f"encontrada(s) ({len(audio_items)} áudio, {len(video_items)} vídeo). "
-        f"Usando defaults provider='{provider}', language='{language}'."
+        f"Recuperação de fila: {len(pending)} transcrição(ões) pendente(s) "
+        f"encontrada(s) ({len(audios)} áudio, {len(videos)} vídeo)."
     )
 
     recovered = 0
 
-    async def _recover_one(
-        file_id: str, status: str, transcription_path: str, *, is_video: bool
-    ) -> None:
+    async def _recover_one(media: Union[Audio, Video]) -> None:
         nonlocal recovered
+        file_id = media.id
+        transcription_path = media.transcription_path
+        is_video = isinstance(media, Video)
         kind = "vídeo" if is_video else "áudio"
         media_type = "video" if is_video else "audio"
         try:
@@ -741,7 +761,7 @@ async def recover_pending_transcriptions() -> int:
             # started: o worker em voo sumiu com o processo (OOM/kill/crash).
             # Não re-enfileira — um job que já derrubou o container voltaria a
             # fazê-lo. Marca error para a UI tostar e resetar o badge.
-            if status == "started":
+            if media.transcription_status == "started":
                 await _settle_unfinished_transcription(
                     media_type, file_id, transcription_path, error=INTERRUPTED_MESSAGE
                 )
@@ -756,6 +776,7 @@ async def recover_pending_transcriptions() -> int:
             # queued: só perdeu a fila in-memory. force=True bypassa a guarda
             # in-progress (o órfão já está "queued"; sem isso o re-enfileiramento
             # seria um no-op silencioso).
+            provider, language = _recovery_options(media)
             result = await enqueue_transcription(
                 file_id,
                 provider=provider,
@@ -780,10 +801,8 @@ async def recover_pending_transcriptions() -> int:
                 f"Recuperação de fila: falha ao re-enfileirar {kind} {file_id}: {exc}"
             )
 
-    for file_id, status, path in audio_items:
-        await _recover_one(file_id, status, path, is_video=False)
-    for file_id, status, path in video_items:
-        await _recover_one(file_id, status, path, is_video=True)
+    for media in pending:
+        await _recover_one(media)
 
     logger.info(
         f"Recuperação de fila: {recovered} transcrições re-enfileiradas no startup."

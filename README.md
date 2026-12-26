@@ -470,6 +470,25 @@ Main features:
   - Failed transcriptions show a "Falhou" badge, the recorded reason and a "Tentar novamente" button.
   - The list is drawn in blocks while scrolling, and the status of every queued media is refreshed automatically. The transcription viewer above it is collapsible and starts collapsed (the state is kept in `localStorage`).
 
+## Tests
+
+```bash
+uv sync                                  # includes pytest and playwright (dev group)
+uv run playwright install chromium       # only if there is no Google Chrome installed
+
+uv run pytest                            # everything
+uv run pytest tests/web                  # only the web client
+uv run pytest --ignore=tests/web         # everything else
+```
+
+`tests/web/` opens `web_client/` in a headless browser with the whole API mocked: it needs no server and no network, and a request that no test mocked is aborted and fails the test. Without a browser these tests are skipped.
+
+| Variable | Effect |
+|----------|--------|
+| `WEB_TESTS_REQUIRED=1` | A missing browser fails the tests instead of skipping them (use it in CI) |
+| `WEB_TEST_BROWSER=/path/to/chrome` | Use this Chrome/Chromium instead of looking for one |
+| `WEB_CLIENT_DIR=/path/to/copy` | Test another copy of `web_client/` |
+
 ## Adding a New Source Platform
 
 Source support follows the Strategy pattern:

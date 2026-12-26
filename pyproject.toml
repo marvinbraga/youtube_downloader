@@ -48,6 +48,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
+    "playwright>=1.58",
     "pre-commit>=4.5.1",
     "pytest>=9.0.2",
     "pytest-anyio>=0.0.0",

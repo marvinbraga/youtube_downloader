@@ -1,3 +1,4 @@
+import math
 import re
 from pathlib import Path
 from typing import List, Optional, Dict, Iterable
@@ -13,6 +14,9 @@ from app.services.transcription.parsers import (
 from app.services.configs import AUDIO_DIR, VIDEO_DIR, audio_mapping
 from app.services.managers import AudioDownloadManager, VideoDownloadManager
 from app.services.storage import get_storage
+
+# Tamanho fixo das partes no OpenAIWhisperParser do langchain
+OPENAI_PART_SECONDS = 20 * 60
 
 
 class AudioLoader(BlobLoader):
@@ -302,6 +306,7 @@ class TranscriptionService:
         file_path: str,
         provider: TranscriptionProvider = TranscriptionProvider.GROQ,
         language: str = "pt",
+        strict: bool = False,
         **kwargs,
     ) -> List[Dict]:
         """
@@ -311,6 +316,8 @@ class TranscriptionService:
             file_path: Caminho para o arquivo de áudio
             provider: Provedor de transcrição a ser usado
             language: Idioma do áudio
+            strict: Falha se alguma parte do áudio não for transcrita, em vez
+                de devolver texto incompleto (usado ao substituir um .md)
             **kwargs: Argumentos adicionais para o provedor de transcrição
 
         Returns:
@@ -322,7 +329,7 @@ class TranscriptionService:
 
             # Obtém o parser apropriado usando a fábrica
             parser = TranscriptionFactory.get_instance(
-                name=provider, lang=language, **kwargs
+                name=provider, lang=language, strict=strict, **kwargs
             )
 
             loader = GenericLoader(
@@ -336,12 +343,30 @@ class TranscriptionService:
                 logger.warning("Nenhum documento foi gerado na transcrição")
                 return []
 
+            # O parser OpenAI do langchain descarta em silêncio as partes que
+            # falham; o do Groq já levanta a exceção em modo strict.
+            if strict and provider.value == TranscriptionProvider.OPENAI.value:
+                TranscriptionService._ensure_all_parts(docs, file_path)
+
             logger.success(f"Transcrição concluída com sucesso: {len(docs)} documentos")
             return docs
 
         except Exception as e:
             logger.exception(f"Erro na transcrição: {str(e)}")
             raise
+
+    @staticmethod
+    def _ensure_all_parts(docs: List[Dict], file_path: str) -> None:
+        """Confere se há um documento por parte de 20 min do áudio."""
+        from pydub.utils import mediainfo_json
+
+        duration = float(mediainfo_json(file_path)["format"]["duration"])
+        # Tolera 1 s: o parser ignora um resto final curto demais.
+        expected = max(1, math.ceil((duration - 1) / OPENAI_PART_SECONDS))
+        if len(docs) < expected:
+            raise RuntimeError(
+                f"Transcrição incompleta: {len(docs)} de {expected} partes"
+            )
 
     @staticmethod
     def save_transcription(docs: List[Dict], output_path: Optional[str] = None) -> str:

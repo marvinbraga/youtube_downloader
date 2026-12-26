@@ -624,31 +624,37 @@
 
             <!-- Transcription Tab -->
             <div class="tab-pane fade" id="transcription-pane" role="tabpanel" tabindex="0">
-                <!-- Transcription Viewer -->
+                <!-- Transcription Viewer (recolhido por padrão; estado em localStorage) -->
                 <div class="card mb-4">
-                    <div class="card-header d-flex align-items-center justify-content-between">
-                        <div class="d-flex align-items-center gap-2">
-                            <i class="bi bi-file-text text-danger fs-5"></i>
+                    <div class="card-header d-flex align-items-center justify-content-between gap-2">
+                        <div class="d-flex align-items-center gap-2 yd-min-w-0">
+                            <button type="button" class="btn btn-sm btn-outline-secondary yd-viewer-toggle" id="transcriptionViewerToggle"
+                                    data-bs-toggle="collapse" data-bs-target="#transcriptionViewerBody"
+                                    aria-controls="transcriptionViewerBody" aria-expanded="false" aria-label="Expandir visualizador" title="Expandir visualizador">
+                                <i class="bi bi-chevron-down"></i>
+                            </button>
                             <h5 class="mb-0 text-truncate" id="currentTranscriptionTitle">Selecione um item para ver a transcrição</h5>
                         </div>
-                        <div class="d-flex gap-2">
-                            <button class="btn btn-sm btn-outline-secondary" id="copyTranscriptionBtn" title="Copiar transcrição" disabled>
+                        <div class="d-flex gap-2 flex-shrink-0">
+                            <button class="btn btn-sm btn-outline-secondary" id="copyTranscriptionBtn" title="Copiar transcrição" aria-label="Copiar transcrição" disabled>
                                 <i class="bi bi-clipboard"></i>
                             </button>
-                            <button class="btn btn-sm btn-outline-secondary" id="downloadTranscriptionBtn" title="Baixar transcrição" disabled>
+                            <button class="btn btn-sm btn-outline-secondary" id="downloadTranscriptionBtn" title="Baixar transcrição" aria-label="Baixar transcrição" disabled>
                                 <i class="bi bi-download"></i>
                             </button>
-                            <button class="btn btn-sm btn-outline-danger" id="deleteTranscriptionBtn" title="Excluir transcrição" disabled>
+                            <button class="btn btn-sm btn-outline-danger" id="deleteTranscriptionBtn" title="Excluir transcrição" aria-label="Excluir transcrição" disabled>
                                 <i class="bi bi-trash"></i>
                             </button>
                         </div>
                     </div>
-                    <div class="card-body">
-                        <div id="transcriptionContent" class="transcription-viewer yd-scroll-container">
-                            <div class="yd-empty-state">
-                                <i class="bi bi-file-text yd-empty-state__icon"></i>
-                                <p class="yd-empty-state__title">Nenhuma transcrição carregada</p>
-                                <p class="yd-empty-state__desc">Selecione um áudio ou vídeo e clique em "Transcrever" para gerar a transcrição.</p>
+                    <div class="collapse" id="transcriptionViewerBody">
+                        <div class="card-body">
+                            <div id="transcriptionContent" class="transcription-viewer yd-scroll-container">
+                                <div class="yd-empty-state">
+                                    <i class="bi bi-file-text yd-empty-state__icon"></i>
+                                    <p class="yd-empty-state__title">Nenhuma transcrição carregada</p>
+                                    <p class="yd-empty-state__desc">Selecione um áudio ou vídeo e clique em "Transcrever" para gerar a transcrição.</p>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -657,7 +663,7 @@
                 <!-- Transcription Controls -->
                 <div class="row g-3 mb-4">
                     <div class="col-md-6">
-                        <label class="form-label"><i class="bi bi-translate me-1"></i>Provedor de Transcrição</label>
+                        <label class="form-label" for="transcriptionProvider"><i class="bi bi-translate me-1"></i>Provedor de Transcrição</label>
                         <select class="form-select" id="transcriptionProvider">
                             <option value="groq" selected>Groq (Whisper) - Rápido</option>
                             <option value="openai">OpenAI (Whisper) - Preciso</option>
@@ -666,7 +672,7 @@
                         </select>
                     </div>
                     <div class="col-md-6">
-                        <label class="form-label"><i class="bi bi-globe me-1"></i>Idioma</label>
+                        <label class="form-label" for="transcriptionLanguage"><i class="bi bi-globe me-1"></i>Idioma</label>
                         <select class="form-select" id="transcriptionLanguage">
                             <option value="pt" selected>Português</option>
                             <option value="en">English</option>
@@ -683,7 +689,7 @@
 
                 <!-- Transcription Search -->
                 <div class="d-flex gap-2 mb-3 flex-wrap align-items-stretch">
-                    <div class="input-group flex-grow-1 yd-search-group" style="min-width: 260px;">
+                    <div class="input-group flex-grow-1 yd-search-group" style="flex-basis: 0; width: auto; min-width: 260px;">
                         <span class="input-group-text"><i class="bi bi-search"></i></span>
                         <input type="text" class="form-control yd-search-input" id="searchTranscriptionInput"
                                placeholder="Buscar transcrições... (tecle / para focar)">
@@ -701,15 +707,33 @@
                             <i class="bi bi-file-earmark-text me-1"></i>Conteúdo
                         </label>
                     </div>
-                    <div class="d-flex align-items-center gap-2">
+                </div>
+
+                <!-- Transcription Filters -->
+                <div class="d-flex gap-2 mb-3 flex-wrap align-items-center">
+                    <div class="btn-group yd-toggle-group" role="group" aria-label="Tipo de mídia">
+                        <input type="radio" class="btn-check" name="transcriptionTypeFilter" id="transcriptionTypeAll" value="all" autocomplete="off" checked>
+                        <label class="btn btn-outline-secondary" for="transcriptionTypeAll" title="Áudios e vídeos">Todos os tipos</label>
+                        <input type="radio" class="btn-check" name="transcriptionTypeFilter" id="transcriptionTypeAudio" value="audio" autocomplete="off">
+                        <label class="btn btn-outline-secondary" for="transcriptionTypeAudio" title="Somente áudios">Áudio</label>
+                        <input type="radio" class="btn-check" name="transcriptionTypeFilter" id="transcriptionTypeVideo" value="video" autocomplete="off">
+                        <label class="btn btn-outline-secondary" for="transcriptionTypeVideo" title="Somente vídeos">Vídeo</label>
+                    </div>
+                    <div class="input-group yd-album-sort yd-category-filter">
+                        <span class="input-group-text" aria-hidden="true"><i class="bi bi-tag"></i></span>
+                        <select class="form-select" id="transcriptionCategoryFilter" aria-label="Filtrar transcrições por categoria" autocomplete="off">
+                            <option value="">Todas as categorias</option>
+                        </select>
+                    </div>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
                         <span class="form-check-label" id="transcribedFilterLabel">Transcrito</span>
                         <div class="btn-group yd-toggle-group" role="group" aria-labelledby="transcribedFilterLabel">
                             <input type="radio" class="btn-check" name="transcribedFilter" id="transcribedFilterAll" value="all" autocomplete="off" checked>
-                            <label class="btn btn-outline-secondary" for="transcribedFilterAll" title="Mostrar todas as mídias">Todos</label>
+                            <label class="btn btn-outline-secondary" for="transcribedFilterAll" title="Mostrar todas as mídias">Todos <span class="yd-filter-count" id="transcribedCountAll"></span></label>
                             <input type="radio" class="btn-check" name="transcribedFilter" id="transcribedFilterYes" value="yes" autocomplete="off">
-                            <label class="btn btn-outline-secondary" for="transcribedFilterYes" title="Somente mídias transcritas">Sim</label>
+                            <label class="btn btn-outline-secondary" for="transcribedFilterYes" title="Somente mídias transcritas">Sim <span class="yd-filter-count" id="transcribedCountYes"></span></label>
                             <input type="radio" class="btn-check" name="transcribedFilter" id="transcribedFilterNo" value="no" autocomplete="off">
-                            <label class="btn btn-outline-secondary" for="transcribedFilterNo" title="Somente mídias ainda não transcritas">Não</label>
+                            <label class="btn btn-outline-secondary" for="transcribedFilterNo" title="Somente mídias ainda não transcritas">Não <span class="yd-filter-count" id="transcribedCountNo"></span></label>
                         </div>
                     </div>
                 </div>
@@ -720,10 +744,33 @@
                         <div class="d-flex align-items-center gap-2">
                             <i class="bi bi-list-ul text-danger fs-5"></i>
                             <h5 class="mb-0">Mídias Disponíveis</h5>
+                            <span class="small text-body-secondary" id="transcriptionShownInfo"></span>
                         </div>
                         <button class="btn btn-sm btn-outline-secondary" id="refreshTranscriptionListBtn" title="Atualizar lista">
                             <i class="bi bi-arrow-clockwise"></i>
                         </button>
+                    </div>
+                    <div class="yd-transcription-toolbar" role="group" aria-label="Ações em lote">
+                        <div class="form-check mb-0">
+                            <input type="checkbox" class="form-check-input" id="transcriptionSelectAll" autocomplete="off" disabled>
+                            <label class="form-check-label" for="transcriptionSelectAll">Selecionar todas as filtradas <span class="yd-filter-count" id="transcriptionSelectAllCount"></span></label>
+                        </div>
+                        <span class="small text-body-secondary" id="transcriptionSelectionInfo" role="status"></span>
+                        <button type="button" class="btn btn-sm btn-link p-0 d-none" id="clearTranscriptionSelectionBtn">Limpar seleção</button>
+                        <div class="yd-transcription-toolbar__actions">
+                            <button type="button" class="btn btn-sm btn-danger" id="transcribeSelectedBtn" disabled>
+                                <i class="bi bi-file-text"></i>
+                                Transcrever selecionadas <span id="transcribeSelectedCount"></span>
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="downloadTranscriptionsZipBtn" disabled>
+                                <i class="bi bi-file-earmark-zip"></i>
+                                Baixar .zip <span id="downloadZipCount"></span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="alert d-none yd-batch-result" id="transcriptionBatchResult">
+                        <div class="js-tx-batch-text flex-grow-1 yd-min-w-0" role="status"></div>
+                        <button type="button" class="btn-close" id="transcriptionBatchResultClose" aria-label="Fechar resumo do lote"></button>
                     </div>
                     <div class="list-group list-group-flush yd-scroll-container" id="transcriptionMediaList">
                         <div class="yd-empty-state">
@@ -820,19 +867,19 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
                 </div>
                 <div class="modal-body">
-                    <p class="mb-2">Tem certeza que deseja excluir:</p>
+                    <p class="mb-2" id="deleteModalQuestion">Tem certeza que deseja excluir:</p>
                     <p class="fw-bold text-danger mb-3" id="deleteItemTitle"></p>
                     <p class="text-body-secondary small mb-0">
                         <i class="bi bi-info-circle me-1"></i>
-                        Esta ação não pode ser desfeita. O arquivo será removido permanentemente.
+                        <span id="deleteModalHint">Esta ação não pode ser desfeita. O arquivo será removido permanentemente.</span>
                     </p>
                 </div>
                 <div class="modal-footer border-top-0">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
-                        <i class="bi bi-x-lg me-1"></i>Cancelar
+                        <i class="bi bi-x-lg me-1"></i><span id="dismissDeleteLabel">Cancelar</span>
                     </button>
                     <button type="button" class="btn btn-danger" id="confirmDeleteBtn">
-                        <i class="bi bi-trash me-1"></i>Excluir
+                        <i class="bi bi-trash me-1"></i><span id="confirmDeleteLabel">Excluir</span>
                     </button>
                 </div>
             </div>
@@ -871,6 +918,35 @@
                             <div class="list-group list-group-flush" id="mostPlayedVideosList"></div>
                         </div>
                     </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Transcribe Confirm Modal (lote e retranscrição) -->
+    <div class="modal fade" id="transcribeConfirmModal" tabindex="-1" aria-labelledby="transcribeConfirmTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="transcribeConfirmTitle">Transcrever</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="transcribeConfirmBody"></div>
+                    <dl class="yd-confirm-details mt-3 mb-0">
+                        <dt>Provedor</dt>
+                        <dd id="transcribeConfirmProvider"></dd>
+                        <dt>Idioma</dt>
+                        <dd id="transcribeConfirmLanguage"></dd>
+                    </dl>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
+                        <i class="bi bi-x-lg me-1"></i>Cancelar
+                    </button>
+                    <button type="button" class="btn btn-danger" id="transcribeConfirmBtn">
+                        <i class="bi bi-file-text me-1"></i><span id="transcribeConfirmBtnLabel">Transcrever</span>
+                    </button>
                 </div>
             </div>
         </div>

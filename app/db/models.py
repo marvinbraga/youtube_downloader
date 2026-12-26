@@ -177,6 +177,7 @@ class Audio(Base):
     transcription_path: Mapped[str] = mapped_column(
         String(1000), nullable=False, default=""
     )
+    transcription_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Organização
     folder_id: Mapped[Optional[str]] = mapped_column(
@@ -226,6 +227,7 @@ class Audio(Base):
             "download_error": self.download_error,
             "transcription_status": self.transcription_status,
             "transcription_path": self.transcription_path,
+            "transcription_error": self.transcription_error,
             "folder_id": self.folder_id,
             "track_number": self.track_number,
             "artist": self.artist,
@@ -296,6 +298,7 @@ class Video(Base):
     transcription_path: Mapped[Optional[str]] = mapped_column(
         String(1000), nullable=True
     )
+    transcription_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Organização
     folder_id: Mapped[Optional[str]] = mapped_column(
@@ -351,6 +354,7 @@ class Video(Base):
             "download_error": self.download_error,
             "transcription_status": self.transcription_status,
             "transcription_path": self.transcription_path,
+            "transcription_error": self.transcription_error,
             "folder_id": self.folder_id,
             "track_number": self.track_number,
             "folder_name": folder_name,

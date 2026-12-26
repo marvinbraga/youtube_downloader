@@ -19,7 +19,7 @@ from sqlalchemy.pool import NullPool  # noqa: E402
 import app.db.database as database  # noqa: E402
 import app.services.securities as securities  # noqa: E402
 from app.services.securities import create_access_token, verify_token  # noqa: E402
-from app.uwtv.main import app  # noqa: E402
+from app.uwtv.main import _transcription_jobs, app  # noqa: E402
 
 STREAM_TEST_CLIENT_ID = "stream-test-client"
 
@@ -67,6 +67,14 @@ def isolated_database(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "AsyncSessionLocal", test_session_factory)
     monkeypatch.setattr(database, "DATABASE_PATH", db_path)
     yield test_engine
+
+
+@pytest.fixture(autouse=True)
+def clear_transcription_jobs():
+    """Jobs whose ``submit`` was mocked never run, so they never leave the registry."""
+    _transcription_jobs.clear()
+    yield
+    _transcription_jobs.clear()
 
 
 @pytest.fixture

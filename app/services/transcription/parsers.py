@@ -20,11 +20,18 @@ class TranscriptionProvider(str, Enum):
 class GroqWhisperParser(BaseBlobParser):
     """Transcribe and parse audio files using Groq's Whisper model."""
 
-    def __init__(self, api_key: Optional[str] = None, language: Optional[str] = "en"):
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        language: Optional[str] = "en",
+        strict: bool = False,
+    ):
         if not api_key:
             self.api_key = os.environ.get("GROQ_API_KEY")
         self.api_key = api_key
         self.language = language
+        # strict: qualquer parte perdida é falha (não devolve texto incompleto).
+        self.strict = strict
 
     def lazy_parse(self, blob: Blob) -> Iterator[Document]:
         """Lazily parse the blob."""
@@ -55,6 +62,9 @@ class GroqWhisperParser(BaseBlobParser):
         chunk_duration = 20
         chunk_duration_ms = chunk_duration * 60 * 1000
 
+        last_error: Optional[Exception] = None
+        transcribed_parts = 0
+
         # Split the audio into chunk_duration_ms chunks
         for split_number, i in enumerate(range(0, len(audio), chunk_duration_ms)):
             # Audio chunk
@@ -78,16 +88,24 @@ class GroqWhisperParser(BaseBlobParser):
                     break
                 except Exception as e:
                     attempts += 1
+                    last_error = e
                     logger.error(f"Tentativa {attempts} falhou. Exceção: {str(e)}")
                     time.sleep(5)
             else:
                 logger.error("Falha ao transcrever após 3 tentativas.")
+                if self.strict and last_error is not None:
+                    raise last_error
                 continue
 
+            transcribed_parts += 1
             yield Document(
                 page_content=transcript.text,
                 metadata={"source": blob.source, "chunk": split_number},
             )
+
+        # Nenhuma parte transcrita: propaga o motivo em vez de terminar vazio.
+        if transcribed_parts == 0 and last_error is not None:
+            raise last_error
 
 
 class TranscriptionFactory:
@@ -101,6 +119,7 @@ class TranscriptionFactory:
         return GroqWhisperParser(
             api_key=api_key,
             language=language,
+            strict=kwargs.pop("strict", False),
         )
 
     @staticmethod

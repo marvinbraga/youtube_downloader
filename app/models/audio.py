@@ -2,7 +2,7 @@
 from enum import Enum
 from typing import Literal, Optional, List
 
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl
 
 
 class AudioSource(str, Enum):
@@ -49,10 +49,49 @@ class TranscriptionProvider(str, Enum):
     LOCAL = "local"
 
 
+MediaType = Literal["audio", "video"]
+
+# Limite de itens por requisição em lote (transcrição e download em ZIP)
+MAX_TRANSCRIPTION_BATCH_ITEMS = 2000
+
+
 class TranscriptionRequest(BaseModel):
     file_id: str
     provider: TranscriptionProvider = TranscriptionProvider.GROQ
     language: str = "pt"
+    media_type: Optional[MediaType] = (
+        None  # omitido = áudio, depois vídeo, depois disco
+    )
+    overwrite: bool = False  # retranscreve mesmo que já exista transcrição
+
+
+class TranscriptionItem(BaseModel):
+    file_id: str = Field(min_length=1)
+    media_type: MediaType
+
+
+class TranscriptionFailedItem(TranscriptionItem):
+    detail: str
+
+
+class TranscriptionBatchRequest(BaseModel):
+    items: List[TranscriptionItem] = Field(
+        min_length=1, max_length=MAX_TRANSCRIPTION_BATCH_ITEMS
+    )
+    provider: TranscriptionProvider = TranscriptionProvider.GROQ
+    language: str = "pt"
+
+
+class TranscriptionBatchResponse(BaseModel):
+    submitted: List[TranscriptionItem]
+    skipped: List[TranscriptionItem]  # já concluído ou já na fila
+    failed: List[TranscriptionFailedItem]
+
+
+class TranscriptionDownloadRequest(BaseModel):
+    items: List[TranscriptionItem] = Field(
+        min_length=1, max_length=MAX_TRANSCRIPTION_BATCH_ITEMS
+    )
 
 
 class TranscriptionResponse(BaseModel):

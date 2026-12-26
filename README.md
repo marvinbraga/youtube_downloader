@@ -460,9 +460,14 @@ Main features:
 - **Video playback** streamed from the server with native seeking. The player remembers where you stopped (stored in the browser's `localStorage`) and resumes from there, shows watched/progress badges and a "continue watching" row, and in a collection offers previous/next episode buttons and plays the next episode automatically after a short countdown.
 - **Albums and collections** with numbered tracks/episodes. Video collections can also be created by hand ("Nova coleção", starting empty), renamed and deleted (the videos stay in the library), and any video can be added to, moved between or taken out of a collection from its row.
 - **Play counts**: each playback is registered; lists can be sorted by most played, and a "most played" view lists the top audios and videos.
-- **Categories**: create, rename, recolor and delete categories, tag audios and videos, filter the audio and video lists by category, and see a category summary on folders, albums and collections.
+- **Categories**: create, rename, recolor and delete categories, tag audios and videos, filter the audio, video and transcription lists by category, and see a category summary on folders, albums and collections.
 - **Study trails**: create trails, add a media or its transcription from the media lists, reorder items, add notes, mark items as done and follow the trail's progress.
-- **Transcription search** across all transcribed media, with a "Transcrito" filter (Todos/Sim/Não). Downloaded transcriptions are named after the slug of the media file name.
+- **Transcriptions tab**:
+  - Search by title or inside the transcribed text, combined with filters by media type, category (including "Sem categoria") and "Transcrito" (Todos/Sim/Não). The "Transcrito" options show live counts for the current search and filters.
+  - Batch actions: select rows, or every filtered media at once, then transcribe the selection (after a confirmation with the amount, provider and language) or download the transcriptions as a `.zip`. Without a selection, the `.zip` has every transcribed media in the filtered list.
+  - Each row can be transcribed, viewed, downloaded as `<slug of the media file name>.md` or transcribed again. The current text is only replaced when the new transcription succeeds.
+  - Failed transcriptions show a "Falhou" badge, the recorded reason and a "Tentar novamente" button.
+  - The list is drawn in blocks while scrolling, and the status of every queued media is refreshed automatically. The transcription viewer above it is collapsible and starts collapsed (the state is kept in `localStorage`).
 
 ## Adding a New Source Platform
 

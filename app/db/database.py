@@ -233,6 +233,8 @@ async def _apply_schema_migrations(conn) -> None:
             conn, table, "play_count", "INTEGER NOT NULL DEFAULT 0", cols
         )
         await _add_column_if_missing(conn, table, "last_played_at", "DATETIME", cols)
+        # Motivo da última falha de transcrição (null fora do status "error")
+        await _add_column_if_missing(conn, table, "transcription_error", "TEXT", cols)
 
 
 async def _backfill_playlist_video_track_numbers(conn) -> None:

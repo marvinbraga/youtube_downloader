@@ -93,6 +93,7 @@ List all audio records (ordered by `modified_date` descending).
       "download_error": null,
       "transcription_status": "ended",
       "transcription_path": "audio/dQw4w9WgXcQ/Song Title.md",
+      "transcription_error": null,
       "folder_id": null,
       "track_number": null,
       "artist": null,
@@ -105,6 +106,8 @@ List all audio records (ordered by `modified_date` descending).
   ]
 }
 ```
+
+`transcription_error` is a short reason (up to 300 characters) of the last failed transcription. It is `null` unless `transcription_status` is `error`, and may be `null` for failures recorded before this field existed.
 
 #### POST /audio/download
 
@@ -321,6 +324,7 @@ List downloaded videos (database records).
       "download_error": null,
       "transcription_status": "none",
       "transcription_path": null,
+      "transcription_error": null,
       "folder_id": "6f1d2c3b-8a7e-4f60-9b1a-0c2d3e4f5a6b",
       "track_number": 1,
       "folder_name": "Machine Learning Course",
@@ -336,7 +340,7 @@ List downloaded videos (database records).
 }
 ```
 
-`folder_name`, `folder_kind` and `folder_cover_url` describe the video's folder (`null` when the video is at the root). `folder_kind: "playlist"` marks an episode of a collection.
+`folder_name`, `folder_kind` and `folder_cover_url` describe the video's folder (`null` when the video is at the root). `folder_kind: "playlist"` marks an episode of a collection. `transcription_error` works as in `GET /audio/list`.
 
 #### POST /video/download
 
@@ -453,9 +457,19 @@ Queue a transcription for an audio or video. Transcriptions run in a dedicated e
 {
   "file_id": "AUDIO_ID",
   "provider": "groq",
-  "language": "pt"
+  "language": "pt",
+  "media_type": "audio",
+  "overwrite": false
 }
 ```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `file_id` | string | Yes | Audio or video ID |
+| `provider` | string | No | Default `groq` |
+| `language` | string | No | Default `pt` |
+| `media_type` | string | No | `audio` or `video`: look only at that type (an audio and a video can share the same ID). Omitted: audio, then video, then a search on disk |
+| `overwrite` | boolean | No | Default `false`. `true` transcribes again an item that already has a transcription |
 
 **Providers:** `groq` (default), `openai`, `fast`, `local`
 
@@ -474,11 +488,62 @@ Queue a transcription for an audio or video. Transcriptions run in a dedicated e
 
 If a transcription is already queued or running, `status` is `processing` with `message` `"A transcrição já está em andamento"`. If it already exists, `status` is `success` with `message` `"Transcrição já existe"`.
 
+**Overwrite:** the current `.md` is replaced only when the new transcription succeeds, and stays readable meanwhile through `GET /audio/transcription/{file_id}`. If the new one fails, is incomplete or empty, is cancelled, or the server restarts, the item goes back to `ended` with the previous file. `overwrite` does not restart an item that is already `queued` or `started`.
+
 **Errors:** `404` audio/video not found.
+
+#### POST /audio/transcribe/batch
+
+Queue the transcription of 1 to 2000 audios/videos. Never overwrites an existing transcription.
+
+**Request Body:**
+```json
+{
+  "items": [
+    {"file_id": "AUDIO_ID", "media_type": "audio"},
+    {"file_id": "VIDEO_ID", "media_type": "video"}
+  ],
+  "provider": "groq",
+  "language": "pt"
+}
+```
+
+**Response:**
+```json
+{
+  "submitted": [{"file_id": "AUDIO_ID", "media_type": "audio"}],
+  "skipped": [],
+  "failed": [
+    {"file_id": "VIDEO_ID", "media_type": "video", "detail": "Arquivo de áudio/vídeo não encontrado: VIDEO_ID"}
+  ]
+}
+```
+
+`skipped` lists items already transcribed or already in the queue. The failure of one item does not affect the others. Media stored in S3 is downloaded only when the item leaves the queue, so a missing object shows up later as `transcription_status: "error"`.
+
+**Errors:** `422` empty list, more than 2000 items or invalid `media_type`.
+
+#### POST /transcription/download
+
+Download finished transcriptions as a ZIP file.
+
+**Request Body** (1 to 2000 items):
+```json
+{
+  "items": [{"file_id": "AUDIO_ID", "media_type": "audio"}]
+}
+```
+
+**Response:** `application/zip` named `transcricoes.zip`, with one `<slug>.md` per item. The slug comes from the media `name` (`Áudio: Exemplo.m4a` becomes `audio-exemplo.md`), or `transcription_<id>` when it is empty. Repeated names get `-2`, `-3`, and so on. Items without a finished transcription are ignored.
+
+**Errors:** `404` none of the items has a transcription; `422` empty list, more than 2000 items or invalid `media_type`.
 
 #### GET /audio/transcription/{file_id}
 
 Get transcription file content (audio or video).
+
+**Query Parameters:**
+- `media_type` (optional): `audio` or `video`. An audio and a video can share the same ID; without this parameter the audio is tried first.
 
 **Response:** Markdown file with `Content-Type: text/markdown`
 
@@ -504,7 +569,14 @@ Get transcription status of an audio or video.
 
 #### DELETE /audio/transcription/{file_id}
 
-Delete (or cancel, when `queued`/`started`) an audio transcription. Resets the status to `none`. Study-trail items that point at the transcription are kept (they become unavailable).
+Delete (or cancel, when `queued`/`started`) the transcription of an audio or video. Resets the status to `none`, except when cancelling an overwrite: the item goes back to `ended` with the previous file. Study-trail items that point at the transcription are kept (they become unavailable).
+
+If the transcription finishes just before the cancellation, the result is kept and `message` says so.
+
+**Query Parameters:**
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `media_type` | string | - | `audio` or `video`. Omitted: audio, then video |
 
 **Response:**
 ```json
@@ -516,7 +588,7 @@ Delete (or cancel, when `queued`/`started`) an audio transcription. Resets the s
 }
 ```
 
-**Errors:** `404` audio not found or no transcription.
+**Errors:** `404` audio/video not found or no transcription.
 
 #### GET /transcription/search
 

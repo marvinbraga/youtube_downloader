@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, Iterable, Optional, List, Tuple
 
 from fastapi import FastAPI, HTTPException, Depends, Query, BackgroundTasks, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,6 +29,12 @@ from app.models.audio import (
     TranscriptionRequest,
     TranscriptionResponse,
     TranscriptionProvider,
+    TranscriptionItem,
+    TranscriptionFailedItem,
+    TranscriptionBatchRequest,
+    TranscriptionBatchResponse,
+    TranscriptionDownloadRequest,
+    MediaType,
     PlaylistDownloadRequest,
     PlaylistTaskItem,
     PlaylistDownloadResponse,
@@ -79,6 +85,16 @@ from app.services.securities import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
 )
 from app.services.transcription.service import TranscriptionService
+from app.services.transcription.errors import (
+    INTERRUPTED_MESSAGE,
+    NO_CONTENT_MESSAGE,
+    describe_transcription_error,
+)
+from app.services.transcription.export import (
+    build_transcriptions_zip,
+    transcription_slug,
+)
+from app.services.transcription.jobs import TranscriptionJob, TranscriptionJobRegistry
 from app.services.album_cleanup import wait_and_cleanup_album_errors
 from app.services.downloaders import is_playlist_url
 
@@ -92,7 +108,12 @@ from app.db.database import (
     recompute_album_artists_from_tracks,
 )
 from app.db.models import Folder, Video
-from app.db.repositories import FolderRepository, AudioRepository, VideoRepository
+from app.db.repositories import (
+    FolderRepository,
+    AudioRepository,
+    VideoRepository,
+    load_media,
+)
 from app.uwtv.library_routes import router as library_router
 
 
@@ -200,6 +221,9 @@ _transcription_executor = ThreadPoolExecutor(
     thread_name_prefix="transcribe",
 )
 
+# Jobs ativos por (media_type, id): impede envio duplicado e permite cancelar.
+_transcription_jobs = TranscriptionJobRegistry()
+
 
 # ---------------------------------------------------------------------------
 # Núcleo reutilizável de enfileiramento de transcrição
@@ -253,168 +277,195 @@ async def _resolve_media_path(
             f"Mídia S3 materializada em tempfile para transcrição: {media_path}"
         )
         return Path(media_path)
-    media_path = DOWNLOADS_DIR / info["path"]
-    if not media_path.exists():
+    # `path` vazio = download ainda não concluído; sem a checagem o resultado
+    # seria o próprio DOWNLOADS_DIR, que existe.
+    media_path = DOWNLOADS_DIR / (info.get("path") or "")
+    if not info.get("path") or not media_path.exists():
         raise FileNotFoundError(str(media_path))
     return media_path
 
 
+# Status em que há (ou deveria haver) um worker responsável pelo item.
+_IN_FLIGHT_STATES = ("queued", "started")
+
+
+async def _get_media_info(media_type: str, media_id: str) -> Optional[Dict[str, Any]]:
+    if media_type == "audio":
+        return await audio_manager.get_audio_info(media_id)
+    return await video_manager.get_video_info(media_id)
+
+
+async def _set_transcription_status(
+    media_type: str, media_id: str, *args: Any, **kwargs: Any
+) -> None:
+    manager = audio_manager if media_type == "audio" else video_manager
+    await manager.update_transcription_status(media_id, *args, **kwargs)
+
+
+def _registered_transcription(transcription_path: Optional[str]) -> Optional[Path]:
+    """Caminho absoluto do .md registrado na linha, se existir em disco."""
+    if not transcription_path:
+        return None
+    full_path = DOWNLOADS_DIR / transcription_path
+    return full_path if full_path.is_file() else None
+
+
+async def _settle_unfinished_transcription(
+    media_type: str,
+    media_id: str,
+    transcription_path: Optional[str],
+    *,
+    error: Optional[str] = None,
+) -> str:
+    """Define o status de um job que não concluiu (falha, cancelamento, restart).
+
+    Se a linha ainda aponta para um .md existente, era uma retranscrição: volta
+    para "ended" com o arquivo antigo. Senão, "error" com o motivo ou, quando
+    ``error`` é ``None`` (cancelamento), "none". Retorna o status gravado.
+    """
+    if _registered_transcription(transcription_path) is not None:
+        await _set_transcription_status(media_type, media_id, "ended")
+        return "ended"
+    if error is not None:
+        await _set_transcription_status(media_type, media_id, "error", error=error)
+        return "error"
+    # String vazia porque a coluna é NOT NULL em audios
+    await _set_transcription_status(media_type, media_id, "none", "")
+    return "none"
+
+
 def _build_transcribe_task(
     *,
-    audio_info: Optional[Dict[str, Any]],
-    video_info: Optional[Dict[str, Any]],
-    media_path: Path,
+    job: TranscriptionJob,
+    info: Optional[Dict[str, Any]],
+    media_type: str,
+    media_path: Optional[Path],
     media_is_tempfile: bool,
     transcription_file: Path,
     provider: str,
     language: str,
 ):
-    """Monta a closure ``transcribe_task`` (mesma lógica do handler original).
+    """Monta a closure ``transcribe_task`` executada pelo executor dedicado.
 
-    Parametriza ``provider``/``language`` para que a recuperação possa usar os
-    defaults sem um pedido HTTP. O ciclo de status e a checagem de cancelamento
-    (``_is_cancelled``) são preservados; o tempfile S3 é limpo no ``finally``.
+    ``media_path=None`` adia a materialização da mídia S3 para o worker.
+
+    Toda escrita (status ou .md) acontece com ``job.lock`` e depois de
+    ``_is_active()``: assim um cancelamento nunca é sobrescrito pelo worker, e
+    o .md antigo só é trocado (``replace`` atômico) quando a nova transcrição
+    está completa em um temporário no mesmo diretório.
     """
-    _audio_info = audio_info
-    _video_info = video_info
-    _media_path = media_path
-    _media_is_tempfile = media_is_tempfile
+    media_id = info["id"] if info else None
+
+    def _current_row() -> Optional[Dict[str, Any]]:
+        return asyncio.run(_get_media_info(media_type, media_id))
+
+    def _is_active() -> bool:
+        """Falso se cancelado, ou se a linha sumiu ou saiu da fila."""
+        if job.cancelled:
+            return False
+        if media_id is None:
+            return True
+        try:
+            row = _current_row()
+        except Exception as exc:
+            logger.warning(f"Falha ao reler status da transcrição {media_id}: {exc}")
+            return True
+        return bool(row) and row.get("transcription_status") in _IN_FLIGHT_STATES
+
+    def _set_status(*args: Any) -> None:
+        if media_id is not None:
+            asyncio.run(_set_transcription_status(media_type, media_id, *args))
+
+    def _record_failure(exc: Exception) -> None:
+        with job.lock:
+            if not _is_active():
+                logger.info(f"Transcrição cancelada pelo usuário (após erro): {exc}")
+                return
+            logger.exception(f"Erro na tarefa de transcrição: {exc}")
+            if media_id is None:
+                return
+            row = _current_row() or {}
+            job.finished = True
+            status = asyncio.run(
+                _settle_unfinished_transcription(
+                    media_type,
+                    media_id,
+                    row.get("transcription_path"),
+                    error=describe_transcription_error(exc),
+                )
+            )
+            if status == "ended":
+                logger.warning(
+                    f"Retranscrição de {media_id} falhou; transcrição anterior mantida"
+                )
 
     def transcribe_task():
-        def _is_cancelled() -> bool:
-            """Re-lê o status corrente; se for 'none', considera cancelado.
-
-            Fecha o caminho mais frequente da race em que o usuário pediu
-            cancelamento (DELETE /audio/transcription/{id}) enquanto o worker
-            estava executando. Ainda existe uma pequena janela entre este check
-            e o write subsequente, mas ela é estreita o bastante para ser
-            aceitável.
-            """
-            try:
-                if _audio_info:
-                    info = asyncio.run(audio_manager.get_audio_info(_audio_info["id"]))
-                elif _video_info:
-                    info = asyncio.run(video_manager.get_video_info(_video_info["id"]))
-                else:
-                    return False
-                return (info or {}).get("transcription_status") == "none"
-            except Exception:
-                return False
-
+        source_path = media_path
+        partial_file = transcription_file.with_name(f".{uuid.uuid4().hex}.md.part")
         try:
-            # Cancelamento de enfileiradas: se o usuário cancelou (status "none"
-            # via DELETE /audio/transcription/{id}) enquanto a tarefa esperava na
-            # fila do executor, abortar sem processar. O `finally` ainda roda e
-            # limpa o tempfile S3, se houver.
-            if _is_cancelled():
-                logger.info(
-                    "Transcrição cancelada enquanto enfileirada; abortando antes de iniciar."
-                )
-                return
-
-            # Worker pegou a tarefa de fato: agora sim vira "started".
-            if _audio_info:
-                asyncio.run(
-                    audio_manager.update_transcription_status(
-                        _audio_info["id"], "started"
+            with job.lock:
+                if not _is_active():
+                    logger.info(
+                        "Transcrição cancelada enquanto enfileirada; "
+                        "abortando antes de iniciar."
                     )
-                )
-            elif _video_info:
-                asyncio.run(
-                    video_manager.update_transcription_status(
-                        _video_info["id"], "started"
-                    )
-                )
+                    return
+                # Worker pegou a tarefa de fato: agora sim vira "started".
+                _set_status("started")
 
-            resolved_provider = TranscriptionProvider(provider)
+            if source_path is None:
+                source_path = asyncio.run(_resolve_media_path(info))
 
-            docs = TranscriptionService.transcribe_audio(
-                file_path=str(_media_path),
-                provider=resolved_provider,
-                language=language,
+            replaces_existing = transcription_file.exists() or (
+                media_id is not None
+                and _registered_transcription(
+                    (_current_row() or {}).get("transcription_path")
+                )
+                is not None
             )
 
-            if docs:
-                output_path = str(transcription_file)
-                transcription_path = TranscriptionService.save_transcription(
-                    docs, output_path
-                )
+            docs = TranscriptionService.transcribe_audio(
+                file_path=str(source_path),
+                provider=TranscriptionProvider(provider),
+                language=language,
+                strict=replaces_existing,
+            )
+            # Texto vazio não substitui uma transcrição existente.
+            if not docs or (
+                replaces_existing and not any(d.page_content.strip() for d in docs)
+            ):
+                raise RuntimeError(NO_CONTENT_MESSAGE)
 
-                if _is_cancelled():
-                    # Usuário cancelou enquanto o worker rodava — limpa o arquivo
-                    # recém-escrito e não regrava o status.
-                    try:
-                        Path(transcription_path).unlink(missing_ok=True)
-                    except Exception as e:
-                        logger.warning(
-                            f"Cancelado: falha ao remover {transcription_path}: {e}"
-                        )
+            with job.lock:
+                if not _is_active():
                     logger.info(
-                        f"Transcrição cancelada pelo usuário; arquivo removido: {transcription_path}"
+                        "Transcrição cancelada pelo usuário; resultado descartado."
                     )
-                elif _audio_info:
-                    rel_path = Path(transcription_path).relative_to(DOWNLOADS_DIR)
-                    asyncio.run(
-                        audio_manager.update_transcription_status(
-                            _audio_info["id"], "ended", str(rel_path)
-                        )
-                    )
-                    logger.success(f"Transcrição concluída: {output_path}")
-                elif _video_info:
-                    rel_path = Path(transcription_path).relative_to(DOWNLOADS_DIR)
-                    asyncio.run(
-                        video_manager.update_transcription_status(
-                            _video_info["id"], "ended", str(rel_path)
-                        )
-                    )
-                    logger.success(f"Transcrição concluída: {output_path}")
-            else:
-                if _is_cancelled():
-                    logger.info(
-                        "Transcrição cancelada pelo usuário (sem conteúdo gerado)"
-                    )
-                elif _audio_info:
-                    asyncio.run(
-                        audio_manager.update_transcription_status(
-                            _audio_info["id"], "error"
-                        )
-                    )
-                elif _video_info:
-                    asyncio.run(
-                        video_manager.update_transcription_status(
-                            _video_info["id"], "error"
-                        )
-                    )
-                if not _is_cancelled():
-                    logger.error("Falha na transcrição: nenhum conteúdo gerado")
-        except Exception as e:
-            if _is_cancelled():
-                logger.info(f"Transcrição cancelada pelo usuário (após erro): {e}")
-            elif _audio_info:
-                asyncio.run(
-                    audio_manager.update_transcription_status(
-                        _audio_info["id"], "error"
-                    )
-                )
-                logger.exception(f"Erro na tarefa de transcrição: {str(e)}")
-            elif _video_info:
-                asyncio.run(
-                    video_manager.update_transcription_status(
-                        _video_info["id"], "error"
-                    )
-                )
-                logger.exception(f"Erro na tarefa de transcrição: {str(e)}")
-        finally:
-            # Quando a mídia foi materializada do S3 em /tmp, remove o tempfile
-            # após a transcrição terminar (sucesso OU erro).
-            if _media_is_tempfile:
+                    return
+                TranscriptionService.save_transcription(docs, str(partial_file))
+                partial_file.replace(transcription_file)
+                job.finished = True
                 try:
-                    Path(_media_path).unlink(missing_ok=True)
-                    logger.debug(f"Tempfile S3 removido: {_media_path}")
-                except Exception as cleanup_err:
-                    logger.warning(
-                        f"Falha ao remover tempfile S3 {_media_path}: {cleanup_err}"
+                    _set_status(
+                        "ended", str(transcription_file.relative_to(DOWNLOADS_DIR))
                     )
+                except Exception:
+                    job.finished = False
+                    raise
+            logger.success(f"Transcrição concluída: {transcription_file}")
+        except Exception as exc:
+            try:
+                _record_failure(exc)
+            except Exception as status_exc:
+                logger.exception(
+                    f"Falha ao registrar erro da transcrição: {status_exc}"
+                )
+        finally:
+            _transcription_jobs.release(job)
+            partial_file.unlink(missing_ok=True)
+            # Mídia materializada do S3 em /tmp: remove em sucesso OU erro.
+            if media_is_tempfile and source_path is not None:
+                _cleanup_tempfile(source_path)
 
     return transcribe_task
 
@@ -426,146 +477,165 @@ async def enqueue_transcription(
     *,
     is_video: bool = False,
     force: bool = False,
+    media_type: Optional[str] = None,
+    overwrite: bool = False,
+    defer_download: bool = False,
 ) -> EnqueueResult:
     """Resolve, prepara e submete a transcrição de ``file_id`` ao executor.
 
-    Núcleo reutilizado pelo endpoint POST /audio/transcribe e pela recuperação
-    de fila no startup. NÃO levanta HTTPException (pode rodar fora de um
-    contexto HTTP) — sinaliza o resultado via ``EnqueueResult.outcome``.
+    Núcleo reutilizado pelos endpoints de transcrição e pela recuperação de fila
+    no startup. NÃO levanta HTTPException (pode rodar fora de um contexto HTTP)
+    — sinaliza o resultado via ``EnqueueResult.outcome``.
 
     Comportamento:
-      * Resolve o registro (áudio primeiro; depois vídeo). ``is_video`` é uma
-        dica usada apenas pela recuperação, que já sabe a origem; o endpoint não
-        a fornece e a resolução padrão (áudio→vídeo→busca) é mantida.
-      * Idempotência: se já "ended" com arquivo presente -> ``ALREADY_ENDED``
-        (vale mesmo com ``force=True``; nunca re-transcreve o que já terminou).
-      * Se já "queued"/"started" -> ``IN_PROGRESS`` (o endpoint devolve
-        "processing"). A recuperação no startup passa ``force=True`` para PULAR
-        essa guarda: itens órfãos estão justamente em "queued"/"started", e sem
-        o bypass o re-enfileiramento seria um no-op silencioso (a tarefa nunca
-        chegaria ao ``submit``).
-      * Caso contrário (ou ``force=True``): marca "queued", monta a task e
-        submete ao executor; retorna ``SUBMITTED`` com o ``transcription_file``.
+      * Resolve o registro. Com ``media_type``, só naquela tabela e sem busca em
+        disco (ids de áudio e vídeo podem colidir). Sem ele, áudio→vídeo→busca;
+        ``is_video`` é a dica da recuperação para pular direto ao vídeo.
+      * Idempotência: se já existe transcrição -> ``ALREADY_ENDED`` (vale mesmo
+        com ``force=True``), exceto com ``overwrite=True``, que retranscreve
+        mantendo o .md atual até a nova dar certo.
+      * Se já "queued"/"started" -> ``IN_PROGRESS``, também com ``overwrite``. A
+        recuperação passa ``force=True`` para PULAR essa guarda: itens órfãos
+        estão justamente em "queued"/"started".
+      * Caso contrário: marca "queued", monta a task e submete ao executor;
+        retorna ``SUBMITTED`` com o ``transcription_file``.
+      * ``defer_download`` deixa o download da mídia S3 para o worker (lote).
     """
-    audio_info: Optional[Dict[str, Any]] = None
-    video_info: Optional[Dict[str, Any]] = None
+    info: Optional[Dict[str, Any]] = None
     media_path: Optional[Path] = None
 
-    # Resolução do registro. ``is_video`` permite à recuperação pular direto
-    # para o vídeo; o endpoint não passa a dica e mantém a ordem áudio->vídeo.
-    if not is_video:
-        audio_info = await audio_manager.get_audio_info(file_id)
-    if audio_info is None:
-        video_info = await video_manager.get_video_info(file_id)
-
-    if audio_info:
-        info = audio_info
-    elif video_info:
-        info = video_info
+    if media_type is not None:
+        lookup_order = [media_type]
     else:
-        info = None
+        lookup_order = ["video"] if is_video else ["audio", "video"]
+    kind = lookup_order[0]
+    for kind in lookup_order:
+        info = await _get_media_info(kind, file_id)
+        if info is not None:
+            break
+
+    is_s3 = bool(info and info.get("storage_backend") == "s3" and info.get("s3_key"))
 
     if info is not None:
-        try:
-            media_path = await _resolve_media_path(info)
-        except FileNotFoundError as exc:
-            # Preserva a mensagem por tipo (áudio/vídeo) do handler original.
-            kind = "áudio" if audio_info else "vídeo"
-            detail = f"Arquivo de {kind} não encontrado: {exc}"
-            logger.error(detail)
-            return EnqueueResult(EnqueueOutcome.NOT_FOUND, detail=detail)
+        # Mídia S3 só é baixada depois das checagens abaixo.
+        if not is_s3:
+            try:
+                media_path = await _resolve_media_path(info)
+            except FileNotFoundError as exc:
+                label = "áudio" if kind == "audio" else "vídeo"
+                detail = f"Arquivo de {label} não encontrado: {exc}"
+                logger.error(detail)
+                return EnqueueResult(EnqueueOutcome.NOT_FOUND, detail=detail)
 
         transcription_status = info.get("transcription_status", "none")
 
-        if transcription_status == "ended" and info.get("transcription_path"):
-            transcription_path = DOWNLOADS_DIR / info["transcription_path"]
-            if transcription_path.exists():
-                logger.info(f"Transcrição já existe: {transcription_path}")
-                if info.get("storage_backend") == "s3" and media_path is not None:
-                    _cleanup_tempfile(media_path)
+        if transcription_status == "ended" and not overwrite:
+            registered = _registered_transcription(info.get("transcription_path"))
+            if registered is not None:
+                logger.info(f"Transcrição já existe: {registered}")
                 return EnqueueResult(
-                    EnqueueOutcome.ALREADY_ENDED,
-                    transcription_file=transcription_path,
+                    EnqueueOutcome.ALREADY_ENDED, transcription_file=registered
                 )
-        elif transcription_status in ("started", "queued") and not force:
+        elif transcription_status in _IN_FLIGHT_STATES and not force:
             logger.info(f"Transcrição já está em andamento para: {file_id}")
-            if info.get("storage_backend") == "s3" and media_path is not None:
-                _cleanup_tempfile(media_path)
             return EnqueueResult(EnqueueOutcome.IN_PROGRESS)
         elif transcription_status == "error":
             logger.warning("Erro anterior na transcrição. Tentando novamente.")
     else:
+        not_found = EnqueueResult(
+            EnqueueOutcome.NOT_FOUND,
+            detail=f"Arquivo de áudio/vídeo não encontrado: {file_id}",
+        )
+        if media_type is not None:
+            logger.error(f"{media_type} não encontrado: '{file_id}'")
+            return not_found
         # Sem registro: tenta localizar o arquivo por busca no disco local.
         try:
             media_path = await TranscriptionService.find_audio_file(file_id)
             logger.debug(f"Arquivo encontrado por busca: {media_path}")
         except FileNotFoundError:
             logger.error(f"Arquivo de áudio/vídeo não encontrado: '{file_id}'")
-            return EnqueueResult(
-                EnqueueOutcome.NOT_FOUND,
-                detail=f"Arquivo de áudio/vídeo não encontrado: {file_id}",
-            )
-
-    if media_path is None:  # garantido pelos ramos acima; guarda explícita
-        raise RuntimeError(f"media_path não resolvido para file_id={file_id}")
+            return not_found
 
     # Caminho do .md derivado da coluna `path` do registro (sempre relativa a
     # DOWNLOADS_DIR), pois para registros S3 media_path é um /tmp/... e os
     # irmãos dele não ficam sob DOWNLOADS_DIR. Fallback (sem registro):
     # media_path é um arquivo real em disco sob DOWNLOADS_DIR.
-    if audio_info and audio_info.get("path"):
-        transcription_file = DOWNLOADS_DIR / Path(audio_info["path"]).with_suffix(".md")
-    elif video_info and video_info.get("path"):
-        transcription_file = DOWNLOADS_DIR / Path(video_info["path"]).with_suffix(".md")
-    else:
+    if info and info.get("path"):
+        transcription_file = DOWNLOADS_DIR / Path(info["path"]).with_suffix(".md")
+    elif media_path is not None:
         transcription_file = media_path.with_suffix(".md")
-
-    media_is_tempfile = bool(
-        (audio_info and audio_info.get("storage_backend") == "s3")
-        or (video_info and video_info.get("storage_backend") == "s3")
-    )
-
-    if transcription_file.exists():
-        logger.info(f"Transcrição já existe: {transcription_file}")
-        if media_is_tempfile:
-            _cleanup_tempfile(media_path)
-        rel_path = str(transcription_file.relative_to(DOWNLOADS_DIR))
-        if audio_info:
-            await audio_manager.update_transcription_status(
-                audio_info["id"], "ended", rel_path
-            )
-        elif video_info:
-            await video_manager.update_transcription_status(
-                video_info["id"], "ended", rel_path
-            )
+    else:
         return EnqueueResult(
-            EnqueueOutcome.ALREADY_ENDED, transcription_file=transcription_file
+            EnqueueOutcome.NOT_FOUND, detail=f"Mídia sem caminho registrado: {file_id}"
         )
 
-    # Garante o diretório de saída (o dir-pai da mídia pode ter sido limpo após
-    # upload para S3).
-    transcription_file.parent.mkdir(parents=True, exist_ok=True)
+    # .md em disco que a linha não referencia: ao sobrescrever, é registrado já
+    # no enfileiramento para poder ser restaurado se a retranscrição não concluir.
+    unregistered_path: Optional[str] = None
+    if transcription_file.exists():
+        rel_path = str(transcription_file.relative_to(DOWNLOADS_DIR))
+        if not overwrite:
+            logger.info(f"Transcrição já existe: {transcription_file}")
+            if info:
+                await _set_transcription_status(kind, info["id"], "ended", rel_path)
+            return EnqueueResult(
+                EnqueueOutcome.ALREADY_ENDED, transcription_file=transcription_file
+            )
+        if info and _registered_transcription(info.get("transcription_path")) is None:
+            unregistered_path = rel_path
 
-    # Enfileiramento: o item entra como "queued". O status só vira "started"
-    # dentro de transcribe_task, quando um worker do executor pega a tarefa.
-    if audio_info:
-        await audio_manager.update_transcription_status(audio_info["id"], "queued")
-    elif video_info:
-        await video_manager.update_transcription_status(video_info["id"], "queued")
+    if is_s3 and not defer_download:
+        media_path = await _resolve_media_path(info)
 
-    transcribe_task = _build_transcribe_task(
-        audio_info=audio_info,
-        video_info=video_info,
-        media_path=media_path,
-        media_is_tempfile=media_is_tempfile,
-        transcription_file=transcription_file,
-        provider=provider,
-        language=language,
-    )
+    # Reserva síncrona: dois pedidos simultâneos não geram dois jobs.
+    job_key = (kind, info["id"]) if info else ("file", str(media_path))
+    job = _transcription_jobs.claim(job_key)
+    if job is None:
+        logger.info(f"Transcrição já está em andamento para: {file_id}")
+        if is_s3 and media_path is not None:
+            _cleanup_tempfile(media_path)
+        return EnqueueResult(EnqueueOutcome.IN_PROGRESS)
 
-    # Submete ao executor dedicado. Se já houver TRANSCRIPTION_CONCURRENCY
-    # transcrições rodando, esta aguarda na fila interna do executor.
-    _transcription_executor.submit(transcribe_task)
+    marked_queued = False
+    try:
+        # Garante o diretório de saída (o dir-pai da mídia pode ter sido limpo
+        # após upload para S3).
+        transcription_file.parent.mkdir(parents=True, exist_ok=True)
+
+        # O item entra como "queued"; só vira "started" dentro de
+        # transcribe_task, quando um worker do executor pega a tarefa.
+        if info:
+            extra = (unregistered_path,) if unregistered_path else ()
+            await _set_transcription_status(kind, info["id"], "queued", *extra)
+            marked_queued = True
+
+        # Se já houver TRANSCRIPTION_CONCURRENCY transcrições rodando, esta
+        # aguarda na fila interna do executor.
+        _transcription_executor.submit(
+            _build_transcribe_task(
+                job=job,
+                info=info,
+                media_type=kind,
+                media_path=media_path,
+                media_is_tempfile=is_s3,
+                transcription_file=transcription_file,
+                provider=provider,
+                language=language,
+            )
+        )
+    except Exception as exc:
+        _transcription_jobs.release(job)
+        if is_s3 and media_path is not None:
+            _cleanup_tempfile(media_path)
+        if marked_queued:
+            await _settle_unfinished_transcription(
+                kind,
+                info["id"],
+                unregistered_path or info.get("transcription_path"),
+                error=describe_transcription_error(exc),
+            )
+        raise
 
     return EnqueueResult(
         EnqueueOutcome.SUBMITTED, transcription_file=transcription_file
@@ -583,7 +653,7 @@ def _cleanup_tempfile(path: Path) -> None:
 # Estados de transcrição que ficam órfãos quando o servidor reinicia: a fila
 # vivia só na memória do executor, então itens "queued" (esperando) e "started"
 # (que estavam rodando) nunca mais progridem após um restart.
-_PENDING_TRANSCRIPTION_STATES = ["queued", "started"]
+_PENDING_TRANSCRIPTION_STATES = list(_IN_FLIGHT_STATES)
 
 
 async def recover_pending_transcriptions() -> int:
@@ -591,13 +661,15 @@ async def recover_pending_transcriptions() -> int:
 
     Busca áudios E vídeos com ``transcription_status`` em ("queued","started").
     Para cada item:
+      * com transcrição anterior registrada e em disco (era uma retranscrição):
+        volta para "ended" com o .md antigo, sem re-enfileirar.
       * ``queued`` (nunca chegou a rodar; só perdeu a fila in-memory): re-enfileira
         com ``enqueue_transcription(..., force=True)`` e os defaults
         ``DEFAULT_TRANSCRIPTION_PROVIDER`` / ``DEFAULT_TRANSCRIPTION_LANGUAGE``
         (provider/idioma NÃO são persistidos por item).
       * ``started`` (worker em voo quando o processo morreu — OOM, kill, crash):
-        NÃO re-enfileira. Marca ``error`` para a UI tostar e voltar a
-        "Não transcrito". Re-submeter um job que já OOM-matou o container
+        NÃO re-enfileira. Marca ``error`` com o motivo, para a UI tostar e
+        voltar a "Não transcrito". Re-submeter um job que já OOM-matou o container
         geraria um loop infinito de restarts.
 
     Idempotência: itens já "ended" não são selecionados pela query, e a própria
@@ -621,8 +693,14 @@ async def recover_pending_transcriptions() -> int:
                 _PENDING_TRANSCRIPTION_STATES
             )
             # Materializa apenas os campos necessários antes de fechar a sessão.
-            audio_items = [(a.id, a.transcription_status) for a in pending_audios]
-            video_items = [(v.id, v.transcription_status) for v in pending_videos]
+            audio_items = [
+                (a.id, a.transcription_status, a.transcription_path)
+                for a in pending_audios
+            ]
+            video_items = [
+                (v.id, v.transcription_status, v.transcription_path)
+                for v in pending_videos
+            ]
     except Exception as exc:
         logger.exception(
             f"Recuperação de fila: falha ao listar transcrições pendentes: {exc}"
@@ -642,18 +720,31 @@ async def recover_pending_transcriptions() -> int:
 
     recovered = 0
 
-    async def _recover_one(file_id: str, status: str, *, is_video: bool) -> None:
+    async def _recover_one(
+        file_id: str, status: str, transcription_path: str, *, is_video: bool
+    ) -> None:
         nonlocal recovered
         kind = "vídeo" if is_video else "áudio"
+        media_type = "video" if is_video else "audio"
         try:
+            # Retranscrição interrompida: a transcrição anterior continua válida.
+            if _registered_transcription(transcription_path) is not None:
+                await _settle_unfinished_transcription(
+                    media_type, file_id, transcription_path
+                )
+                logger.warning(
+                    f"Recuperação de fila: retranscrição de {kind} {file_id} "
+                    f"interrompida; transcrição anterior mantida."
+                )
+                return
+
             # started: o worker em voo sumiu com o processo (OOM/kill/crash).
             # Não re-enfileira — um job que já derrubou o container voltaria a
             # fazê-lo. Marca error para a UI tostar e resetar o badge.
             if status == "started":
-                if is_video:
-                    await video_manager.update_transcription_status(file_id, "error")
-                else:
-                    await audio_manager.update_transcription_status(file_id, "error")
+                await _settle_unfinished_transcription(
+                    media_type, file_id, transcription_path, error=INTERRUPTED_MESSAGE
+                )
                 logger.warning(
                     f"Recuperação de fila: {kind} {file_id} estava 'started' quando "
                     f"o processo morreu; job em voo marcado como 'error' "
@@ -671,6 +762,8 @@ async def recover_pending_transcriptions() -> int:
                 language=language,
                 is_video=is_video,
                 force=True,
+                # Não baixa mídia S3 antes de o servidor começar a atender.
+                defer_download=True,
             )
             if result.outcome is EnqueueOutcome.SUBMITTED:
                 recovered += 1
@@ -687,10 +780,10 @@ async def recover_pending_transcriptions() -> int:
                 f"Recuperação de fila: falha ao re-enfileirar {kind} {file_id}: {exc}"
             )
 
-    for file_id, status in audio_items:
-        await _recover_one(file_id, status, is_video=False)
-    for file_id, status in video_items:
-        await _recover_one(file_id, status, is_video=True)
+    for file_id, status, path in audio_items:
+        await _recover_one(file_id, status, path, is_video=False)
+    for file_id, status, path in video_items:
+        await _recover_one(file_id, status, path, is_video=True)
 
     logger.info(
         f"Recuperação de fila: {recovered} transcrições re-enfileiradas no startup."
@@ -1808,6 +1901,8 @@ async def transcribe_audio(
             request.file_id,
             provider=request.provider.value,
             language=request.language,
+            media_type=request.media_type,
+            overwrite=request.overwrite,
         )
 
         if result.outcome is EnqueueOutcome.NOT_FOUND:
@@ -1849,18 +1944,153 @@ async def transcribe_audio(
         )
 
 
+async def _load_media_infos(
+    items: Iterable[TranscriptionItem],
+) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """Carrega em bloco (pela chave primária) os registros dos itens."""
+    refs = {(item.media_type, item.file_id) for item in items}
+    async with get_db_context() as session:
+        rows = await load_media(session, refs)
+        return {ref: row.to_dict() for ref, row in rows.items()}
+
+
+@app.post("/audio/transcribe/batch", response_model=TranscriptionBatchResponse)
+async def transcribe_batch(
+    request: TranscriptionBatchRequest,
+    token_data: dict = Depends(verify_token),
+):
+    """Enfileira a transcrição de vários áudios/vídeos.
+
+    Itens já transcritos ou já na fila voltam em ``skipped``; a falha de um item
+    vai para ``failed`` sem interromper os demais. Nunca sobrescreve.
+    """
+    response = TranscriptionBatchResponse(submitted=[], skipped=[], failed=[])
+    infos = await _load_media_infos(request.items)
+
+    for item in request.items:
+        info = infos.get((item.media_type, item.file_id)) or {}
+        status = info.get("transcription_status")
+        if status in _IN_FLIGHT_STATES or (
+            status == "ended"
+            and _registered_transcription(info.get("transcription_path"))
+        ):
+            response.skipped.append(item)
+            continue
+
+        try:
+            result = await enqueue_transcription(
+                item.file_id,
+                provider=request.provider.value,
+                language=request.language,
+                media_type=item.media_type,
+                defer_download=True,
+            )
+        except Exception as exc:
+            logger.exception(f"Lote: falha ao enfileirar {item.file_id}: {exc}")
+            detail = describe_transcription_error(exc)
+        else:
+            if result.outcome is EnqueueOutcome.SUBMITTED:
+                response.submitted.append(item)
+                continue
+            if result.outcome is not EnqueueOutcome.NOT_FOUND:
+                response.skipped.append(item)
+                continue
+            detail = describe_transcription_error(
+                result.detail or "Arquivo não encontrado"
+            )
+        response.failed.append(
+            TranscriptionFailedItem(**item.model_dump(), detail=detail)
+        )
+
+    logger.info(
+        f"Lote de transcrição: {len(response.submitted)} enfileiradas, "
+        f"{len(response.skipped)} puladas, {len(response.failed)} com falha"
+    )
+    return response
+
+
+@app.post("/transcription/download")
+async def download_transcriptions(
+    request: TranscriptionDownloadRequest,
+    token_data: dict = Depends(verify_token),
+):
+    """Baixa em ZIP as transcrições concluídas dos itens; ignora os sem .md."""
+    infos = await _load_media_infos(request.items)
+    entries = []
+    # dict.fromkeys: ordem do pedido, sem repetir o mesmo item
+    for ref in dict.fromkeys((i.media_type, i.file_id) for i in request.items):
+        info = infos.get(ref) or {}
+        if info.get("transcription_status") == "ended" and info.get(
+            "transcription_path"
+        ):
+            entries.append(
+                (
+                    transcription_slug(info.get("name"), info["id"]),
+                    DOWNLOADS_DIR / info["transcription_path"],
+                )
+            )
+
+    archive, size = await asyncio.to_thread(
+        build_transcriptions_zip, entries, DOWNLOADS_DIR
+    )
+    if archive is None:
+        raise HTTPException(
+            status_code=404, detail="Nenhuma transcrição encontrada para os itens"
+        )
+
+    def _chunks():
+        with archive:
+            while chunk := archive.read(64 * 1024):
+                yield chunk
+
+    return StreamingResponse(
+        _chunks(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="transcricoes.zip"',
+            "Content-Length": str(size),
+        },
+    )
+
+
 @app.get("/audio/transcription/{file_id}")
-async def get_transcription(file_id: str, token_data: dict = Depends(verify_token)):
+async def get_transcription(
+    file_id: str,
+    media_type: Optional[MediaType] = Query(
+        None, description="audio ou video; omitido = áudio e, se não houver, vídeo"
+    ),
+    token_data: dict = Depends(verify_token),
+):
     """Obtém o arquivo de transcrição"""
     try:
         logger.info(f"Solicitação de obtenção de transcrição para ID: {file_id}")
 
+        # Ids de áudio e vídeo podem colidir: com o tipo informado, só aquela
+        # linha vale, sem busca em disco (que poderia trazer o texto da outra).
+        if media_type is not None:
+            info = await _get_media_info(media_type, file_id) or {}
+            registered = _registered_transcription(info.get("transcription_path"))
+            if registered is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Transcrição não encontrada para: {file_id}",
+                )
+            return FileResponse(
+                path=registered, media_type="text/markdown", filename=registered.name
+            )
+
         audio_info = await audio_manager.get_audio_info(file_id)
 
-        if audio_info and audio_info.get("transcription_status") == "ended":
-            transcription_path = DOWNLOADS_DIR / audio_info["transcription_path"]
+        # Durante uma retranscrição, a versão anterior continua disponível.
+        if audio_info and audio_info.get("transcription_status") in (
+            "ended",
+            *_IN_FLIGHT_STATES,
+        ):
+            transcription_path = DOWNLOADS_DIR / (
+                audio_info["transcription_path"] or ""
+            )
 
-            if transcription_path.exists():
+            if transcription_path.is_file():
                 logger.debug(f"Transcrição encontrada: {transcription_path}")
                 return FileResponse(
                     path=transcription_path,
@@ -1876,9 +2106,15 @@ async def get_transcription(file_id: str, token_data: dict = Depends(verify_toke
         # for S3-backed rows, downloads to /tmp and would produce a /tmp/.md path
         # that never matches the deterministic on-disk transcript location).
         video_info = await video_manager.get_video_info(file_id)
-        if video_info and video_info.get("transcription_status") == "ended":
-            transcription_path = DOWNLOADS_DIR / video_info["transcription_path"]
-            if transcription_path.exists():
+        # Durante uma retranscrição, a versão anterior continua disponível.
+        if video_info and video_info.get("transcription_status") in (
+            "ended",
+            *_IN_FLIGHT_STATES,
+        ):
+            transcription_path = DOWNLOADS_DIR / (
+                video_info["transcription_path"] or ""
+            )
+            if transcription_path.is_file():
                 logger.debug(f"Transcrição encontrada: {transcription_path}")
                 return FileResponse(
                     path=transcription_path,
@@ -1927,7 +2163,11 @@ async def get_transcription(file_id: str, token_data: dict = Depends(verify_toke
 
             logger.debug(f"Transcrição encontrada: {transcription_file}")
 
-            if audio_info and audio_info.get("transcription_status") != "ended":
+            # Não mexe no status de um item na fila: quem o conclui é o worker.
+            if audio_info and audio_info.get("transcription_status") not in (
+                "ended",
+                *_IN_FLIGHT_STATES,
+            ):
                 rel_path = str(transcription_file.relative_to(DOWNLOADS_DIR))
                 await audio_manager.update_transcription_status(
                     audio_info["id"], "ended", rel_path
@@ -1950,7 +2190,10 @@ async def get_transcription(file_id: str, token_data: dict = Depends(verify_toke
             transcription_file = matching_transcriptions[0]
             logger.debug(f"Transcrição encontrada por busca: {transcription_file}")
 
-            if audio_info:
+            if (
+                audio_info
+                and audio_info.get("transcription_status") not in _IN_FLIGHT_STATES
+            ):
                 rel_path = str(transcription_file.relative_to(DOWNLOADS_DIR))
                 await audio_manager.update_transcription_status(
                     audio_info["id"], "ended", rel_path
@@ -2083,25 +2326,37 @@ async def get_transcription_status(
 
 
 @app.delete("/audio/transcription/{file_id}")
-async def delete_transcription(file_id: str, token_data: dict = Depends(verify_token)):
-    """Exclui ou cancela a transcrição de um áudio.
+async def delete_transcription(
+    file_id: str,
+    media_type: Optional[MediaType] = Query(
+        None, description="audio ou video; omitido = áudio e, se não houver, vídeo"
+    ),
+    token_data: dict = Depends(verify_token),
+):
+    """Exclui ou cancela a transcrição de um áudio ou vídeo.
 
     Aceita qualquer status diferente de "none" — permite limpar transcrições
     travadas em "started" (processo morto sem finalizar) ou em "error".
+    Cancelar uma retranscrição mantém a transcrição anterior ("ended").
     """
     try:
         logger.info(f"Solicitação de exclusão de transcrição para ID: {file_id}")
 
-        audio_info = await audio_manager.get_audio_info(file_id)
+        info = None
+        kind = "audio"
+        for kind in [media_type] if media_type else ["audio", "video"]:
+            info = await _get_media_info(kind, file_id)
+            if info:
+                break
 
-        if not audio_info:
-            logger.warning(f"Áudio não encontrado: {file_id}")
+        if not info:
+            logger.warning(f"Áudio/vídeo não encontrado: {file_id}")
             raise HTTPException(
-                status_code=404, detail=f"Áudio não encontrado: {file_id}"
+                status_code=404, detail=f"Áudio/vídeo não encontrado: {file_id}"
             )
 
-        transcription_status = audio_info.get("transcription_status", "none")
-        transcription_path = audio_info.get("transcription_path")
+        media_id = info["id"]
+        transcription_status = info.get("transcription_status", "none")
 
         if transcription_status == "none":
             logger.warning(f"Sem transcrição para excluir: {file_id}")
@@ -2109,25 +2364,38 @@ async def delete_transcription(file_id: str, token_data: dict = Depends(verify_t
                 status_code=404, detail=f"Transcrição não encontrada para: {file_id}"
             )
 
-        if transcription_path:
-            full_path = AUDIO_DIR.parent / transcription_path
-            if full_path.exists():
-                full_path.unlink()
-                logger.info(f"Arquivo de transcrição removido: {full_path}")
-            else:
-                logger.warning(f"Arquivo de transcrição não existe: {full_path}")
+        if transcription_status in _IN_FLIGHT_STATES:
+            action = "cancelada"
+            # Depois do cancel o worker não escreve mais; relê porque ele pode
+            # ter concluído entre a primeira leitura e o cancelamento.
+            await _transcription_jobs.cancel((kind, media_id))
+            info = await _get_media_info(kind, media_id) or {}
+            if info.get("transcription_status") == "ended":
+                action = "já havia sido concluída; nada foi cancelado"
+            elif info:
+                await _settle_unfinished_transcription(
+                    kind, media_id, info.get("transcription_path")
+                )
+        else:
+            action = "excluída"
+            if info.get("transcription_path"):
+                full_path = DOWNLOADS_DIR / info["transcription_path"]
+                if full_path.exists():
+                    full_path.unlink()
+                    logger.info(f"Arquivo de transcrição removido: {full_path}")
+                else:
+                    logger.warning(f"Arquivo de transcrição não existe: {full_path}")
+            # String vazia porque a coluna é NOT NULL em audios
+            await _set_transcription_status(kind, media_id, "none", "")
 
-        # Reseta o status (passa string vazia porque a coluna é NOT NULL)
-        await audio_manager.update_transcription_status(file_id, "none", "")
-
-        action = (
-            "cancelada" if transcription_status in ("started", "queued") else "excluída"
-        )
-        logger.success(f"Transcrição {action} com sucesso para: {file_id}")
+        message = f"Transcrição {action}"
+        if action in ("cancelada", "excluída"):
+            message += " com sucesso"
+        logger.success(f"{message}: {file_id}")
 
         return {
             "status": "success",
-            "message": f"Transcrição {action} com sucesso",
+            "message": message,
             "file_id": file_id,
             "previous_status": transcription_status,
         }
@@ -2377,6 +2645,7 @@ async def delete_audio(audio_id: str, token_data: dict = Depends(verify_token)):
     try:
         result = await audio_manager.delete_audio(audio_id)
         if result:
+            await _transcription_jobs.cancel(("audio", audio_id))
             return {
                 "status": "success",
                 "message": f"Áudio {audio_id} excluído com sucesso",
@@ -2398,6 +2667,7 @@ async def delete_video(video_id: str, token_data: dict = Depends(verify_token)):
     try:
         result = await video_manager.delete_video(video_id)
         if result:
+            await _transcription_jobs.cancel(("video", video_id))
             return {
                 "status": "success",
                 "message": f"Vídeo {video_id} excluído com sucesso",

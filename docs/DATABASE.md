@@ -82,6 +82,7 @@ class Audio(Base):
 | `download_error` | Text | Error message | null |
 | `transcription_status` | String(50) | Transcription state | "none" |
 | `transcription_path` | String(1000) | Transcription file path | "" |
+| `transcription_error` | Text | Short reason of the last transcription failure; null unless the status is `error` | null |
 | `source` | String(50) | Source platform (`youtube`, `instagram`) | "youtube" |
 | `external_id` | String(100) | ID on the source platform | null |
 | `storage_backend` | String(20) | `local` or `s3` | "local" |
@@ -140,6 +141,7 @@ class Video(Base):
 | `download_error` | Text | Error message | null |
 | `transcription_status` | String(50) | Transcription state | "none" |
 | `transcription_path` | String(1000) | Transcription file path | null |
+| `transcription_error` | Text | Short reason of the last transcription failure; null unless the status is `error` | null |
 | `external_id` | String(100) | ID on the source platform | null |
 | `storage_backend` | String(20) | `local` or `s3` | "local" |
 | `s3_key` | String(1000) | Object key when stored in S3 | null |
@@ -288,7 +290,7 @@ class AudioRepository:
 | `update` | `audio_id: str, **kwargs` | `Optional[Audio]` | Update audio fields |
 | `delete` | `audio_id: str` | `bool` | Delete audio, its category assignments and its trail items (`delete_media_links`) |
 | `update_download_status` | `audio_id, status, progress, error` | `Optional[Audio]` | Update download state |
-| `update_transcription_status` | `audio_id, status, path` | `Optional[Audio]` | Update transcription state |
+| `update_transcription_status` | `audio_id, status, path=None, error=None` | `Optional[Audio]` | Update transcription state; `error` is stored only with status `error` and cleared otherwise |
 | `complete_download` | `audio_id, path, directory, filesize` | `Optional[Audio]` | Mark download complete |
 | `search_by_keyword` | `keyword: str` | `List[Audio]` | Search by title/keywords |
 | `get_by_external_id` | `external_id, source=None` | `Optional[Audio]` | Find by source-platform ID |
@@ -354,7 +356,7 @@ class VideoRepository:
 | `complete_download` | `video_id, path, directory, filesize, duration, resolution` | `Optional[Video]` | Mark download complete |
 | `get_by_external_id` | `external_id, source=None` | `Optional[Video]` | Find by source-platform ID |
 | `get_by_transcription_status` | `statuses: List[str]` | `List[Video]` | Filter by transcription status |
-| `update_transcription_status` | `video_id, status, path` | `Optional[Video]` | Update transcription state |
+| `update_transcription_status` | `video_id, status, path=None, error=None` | `Optional[Video]` | Update transcription state; `error` is stored only with status `error` and cleared otherwise |
 | `update_folder` | `video_id, folder_id` | `Optional[Video]` | Move to a folder (`None` = root) |
 | `get_by_folder` | `folder_id: Optional[str]` | `List[Video]` | Items of a folder (`None` = root), ordered by `track_number` (nulls last), then `created_date`; loads `folder` |
 | `register_play` | `video_id: str` | `Optional[Video]` | Atomically increment `play_count` and set `last_played_at` (does not touch `modified_date`) |
@@ -513,8 +515,8 @@ Columns added by `_apply_schema_migrations()`:
 
 | Table | Columns |
 |-------|---------|
-| `audios` | `source`, `external_id`, `storage_backend`, `s3_key`, `track_number`, `artist`, `play_count`, `last_played_at` |
-| `videos` | `external_id`, `storage_backend`, `s3_key`, `track_number`, `play_count`, `last_played_at` |
+| `audios` | `source`, `external_id`, `storage_backend`, `s3_key`, `track_number`, `artist`, `play_count`, `last_played_at`, `transcription_error` |
+| `videos` | `external_id`, `storage_backend`, `s3_key`, `track_number`, `play_count`, `last_played_at`, `transcription_error` |
 | `folders` | `kind`, `source_url`, `external_playlist_id`, `cover_url`, `artist` |
 
 It also creates the matching indexes (`CREATE INDEX IF NOT EXISTS`) and runs backfills: `external_id = youtube_id`, legacy playlist folders become `kind = "album"` (audio only) or `kind = "playlist"` (video only), and unnumbered videos in `kind = "playlist"` folders get a 1-based `track_number` in registration order.
@@ -575,7 +577,8 @@ CREATE TABLE audios (
     track_number INTEGER,
     artist VARCHAR(500),
     play_count INTEGER NOT NULL DEFAULT 0,
-    last_played_at DATETIME
+    last_played_at DATETIME,
+    transcription_error TEXT
 );
 
 CREATE INDEX ix_audios_youtube_id ON audios (youtube_id);
@@ -615,7 +618,8 @@ CREATE TABLE videos (
     s3_key VARCHAR(1000),
     track_number INTEGER,
     play_count INTEGER NOT NULL DEFAULT 0,
-    last_played_at DATETIME
+    last_played_at DATETIME,
+    transcription_error TEXT
 );
 
 CREATE INDEX ix_videos_youtube_id ON videos (youtube_id);

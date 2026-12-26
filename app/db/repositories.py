@@ -217,10 +217,19 @@ class AudioRepository:
         return await self.update(audio_id, **update_data)
 
     async def update_transcription_status(
-        self, audio_id: str, status: str, transcription_path: str = None
+        self,
+        audio_id: str,
+        status: str,
+        transcription_path: Optional[str] = None,
+        error: Optional[str] = None,
     ) -> Optional[Audio]:
         """Atualiza o status de transcrição de um áudio"""
-        update_data = {"transcription_status": status, "modified_date": datetime.now()}
+        update_data = {
+            "transcription_status": status,
+            # Só existe enquanto o status é "error"; qualquer outro o limpa.
+            "transcription_error": error if status == "error" else None,
+            "modified_date": datetime.now(),
+        }
         if transcription_path is not None:
             update_data["transcription_path"] = transcription_path
 
@@ -429,10 +438,19 @@ class VideoRepository:
         return await self.update(video_id, **update_data)
 
     async def update_transcription_status(
-        self, video_id: str, status: str, transcription_path: str = None
+        self,
+        video_id: str,
+        status: str,
+        transcription_path: Optional[str] = None,
+        error: Optional[str] = None,
     ) -> Optional[Video]:
         """Atualiza o status de transcrição de um vídeo"""
-        update_data = {"transcription_status": status, "modified_date": datetime.now()}
+        update_data = {
+            "transcription_status": status,
+            # Só existe enquanto o status é "error"; qualquer outro o limpa.
+            "transcription_error": error if status == "error" else None,
+            "modified_date": datetime.now(),
+        }
         if transcription_path is not None:
             update_data["transcription_path"] = transcription_path
 

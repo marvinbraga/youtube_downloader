@@ -22,6 +22,7 @@ $(document).ready(function() {
     let activeDownloads = new Map();
     let currentTranscription = null;
     let currentTranscriptionId = null;
+    let currentTranscriptionType = null;  // 'audio' | 'video' (o mesmo id pode existir nos dois)
     let currentTranscriptionFileName = '';
     let currentTranscriptionMedia = [];
     let transcriptionSearchMode = 'title';
@@ -2154,7 +2155,7 @@ $(document).ready(function() {
     $('#confirmDeleteBtn').on('click', function() {
         deleteModal.hide();
         if (pendingDeleteTranscriptionId) {
-            deleteTranscription(pendingDeleteTranscriptionId);
+            deleteTranscription(pendingDeleteTranscriptionId, pendingDeleteTranscriptionOptions);
             pendingDeleteTranscriptionId = null;
             pendingDeleteTranscriptionTitle = null;
         } else if (pendingDeleteFolder && pendingDeleteType === 'folder') {
@@ -2282,12 +2283,60 @@ $(document).ready(function() {
     // ========================================
     // Transcription Functions
     // ========================================
+    // Fluxo da aba: currentTranscriptionMedia é a fonte de verdade (o poller a
+    // atualiza). refreshTranscriptionView() aplica busca ∩ tipo ∩ categoria,
+    // calcula os contadores, aplica o filtro "Transcrito" e sincroniza o DOM,
+    // que contém só as primeiras `transcriptionRenderedCount` linhas.
+    const TRANSCRIPTION_BLOCK_SIZE = 50;
+    const TRANSCRIPTION_BATCH_LIMIT = 2000;  // teto por requisição da API
+    const TRANSCRIPTION_VIEWER_KEY = 'yd-transcription-viewer-open';
+
+    let transcriptionTypeFilter = 'all';     // 'all' | 'audio' | 'video'
+    let transcriptionCategoryFilter = '';    // '' | CATEGORY_FILTER_NONE | id
+    let filteredTranscriptionMedia = [];     // lista filtrada inteira, na ordem
+    let transcriptionRenderedCount = 0;
+    let transcriptionContentResult = null;   // { term, snippets: Map(chave -> {snippet, match_count}), stale? }
+    let transcriptionViewTerm = '';
+    let transcriptionLoadSeq = 0;
+    // Sobe a cada envio/exclusão feito aqui: descarta respostas de listagem
+    // pedidas antes da mudança, que trariam o status antigo de volta.
+    let transcriptionMutationSeq = 0;
+    const transcriptionByKey = new Map();    // id|tipo -> mídia
+    const transcriptionRowByKey = new Map(); // id|tipo -> linha já desenhada
+    const selectedTranscriptions = new Set();
+    const submittingTranscriptions = new Set();
+    const retranscribingKeys = new Set();
+    let transcriptionBatch = null;           // { pending:Set, ended, failed }
+    let transcriptionDownloadBusy = false;
+    let transcriptionBatchBusy = false;
+
+    function transcriptionKey(media) {
+        return `${media.id}|${media.mediaType}`;
+    }
+
+    function isTranscriptionActive(media) {
+        return ACTIVE_TRANSCRIPTION_STATUSES.includes(media.transcription_status);
+    }
+
+    // Elegível para o lote: não transcrito (inclui falhas) e fora da fila.
+    function canTranscribe(media) {
+        return media.transcription_status !== 'ended'
+            && !isTranscriptionActive(media)
+            && !submittingTranscriptions.has(transcriptionKey(media));
+    }
+
+    function isTranscriptionPaneActive() {
+        return $('#transcription-pane').hasClass('active');
+    }
+
     async function loadTranscriptionMediaList() {
         if (!authToken) {
             await authenticate();
             return;
         }
 
+        const seq = ++transcriptionLoadSeq;
+        const mutation = transcriptionMutationSeq;
         try {
             // Load both audios and videos
             const [audioResponse, videoResponse] = await Promise.all([
@@ -2302,6 +2351,11 @@ $(document).ready(function() {
                     headers: getAuthHeaders()
                 })
             ]);
+            if (seq !== transcriptionLoadSeq) return;  // uma recarga mais nova venceu
+            if (mutation !== transcriptionMutationSeq) {
+                loadTranscriptionMediaList();
+                return;
+            }
 
             const audios = (audioResponse.audio_files || []).map(a => ({ ...a, mediaType: 'audio' }));
             const videos = (videoResponse.videos || []).filter(v => v.download_status === 'ready').map(v => ({ ...v, mediaType: 'video' }));
@@ -2312,21 +2366,49 @@ $(document).ready(function() {
                 return dateB - dateA;
             });
 
-            currentTranscriptionMedia = allMedia;
-            // Reaplica a busca atual (se houver) sobre a lista recém-carregada.
-            applyTranscriptionSearch();
+            const finished = [];
+            allMedia.forEach(media => {
+                const previous = transcriptionByKey.get(transcriptionKey(media));
+                if (previous && isTranscriptionActive(previous) && !isTranscriptionActive(media)) {
+                    finished.push(media);
+                }
+            });
 
-            // (Re)inicia o poller global se a lista recém-renderizada tiver
-            // itens ativos (queued/started). Singleton: limpa timer anterior.
+            currentTranscriptionMedia = allMedia;
+            transcriptionByKey.clear();
+            allMedia.forEach(media => {
+                transcriptionByKey.set(transcriptionKey(media), media);
+                // Na fila e já com arquivo = retranscrição (sobrevive a recarregar a página).
+                if (isTranscriptionActive(media) && media.transcription_path) {
+                    retranscribingKeys.add(transcriptionKey(media));
+                }
+            });
+            [selectedTranscriptions, retranscribingKeys].forEach(keys => {
+                keys.forEach(key => {
+                    if (!transcriptionByKey.has(key)) keys.delete(key);
+                });
+            });
+            if (transcriptionBatch) {
+                transcriptionBatch.pending.forEach(key => {
+                    if (!transcriptionByKey.has(key)) transcriptionBatch.pending.delete(key);
+                });
+            }
+
+            // Os textos podem ter mudado: a busca por conteúdo é refeita, com o
+            // resultado anterior na tela até a resposta chegar.
+            if (transcriptionContentResult) transcriptionContentResult.stale = true;
+            applyTranscriptionSearch({ keepScroll: true, rebuildRows: true });
+            announceFinishedTranscriptions(finished);
             startTranscriptionStatusPoller();
 
         } catch (error) {
+            if (seq !== transcriptionLoadSeq) return;
             console.error('Error loading transcription media list:', error);
             if (error.status === 401) {
                 authenticate();
             } else {
-                currentTranscriptionMedia = [];
-                renderTranscriptionMediaList([]);
+                // Mantém a lista anterior, se houver.
+                refreshTranscriptionView({ keepScroll: true });
                 showToast('Erro ao carregar lista de mídias', 'error');
             }
         }
@@ -2339,40 +2421,157 @@ $(document).ready(function() {
         return (media.transcription_status === 'ended') === (transcribedFilter === 'yes');
     }
 
-    function renderTranscriptionMediaList(mediaList, searchTerm = '', snippetsByFileId = null, useCompositeKey = false) {
+    // Busca ∩ tipo ∩ categoria (sem o filtro "Transcrito", que usa esta base
+    // para os contadores). Retorna null enquanto a busca por conteúdo não chega.
+    function transcriptionFilterBase() {
+        const term = lastTranscriptionSearchTerm.trim();
+        let items = currentTranscriptionMedia;
+        if (term && transcriptionSearchMode === 'title') {
+            const lower = term.toLowerCase();
+            items = items.filter(m =>
+                (m.title || '').toLowerCase().includes(lower) ||
+                (m.name || '').toLowerCase().includes(lower)
+            );
+        } else if (term.length >= 2) {
+            if (!transcriptionContentResult || transcriptionContentResult.term !== term) return null;
+            const snippets = transcriptionContentResult.snippets;
+            const matches = (m) => snippets.get(transcriptionKey(m))?.match_count || 0;
+            items = items.filter(m => snippets.has(transcriptionKey(m)))
+                .sort((a, b) => matches(b) - matches(a));
+        }
+        return items.filter(m =>
+            (transcriptionTypeFilter === 'all' || m.mediaType === transcriptionTypeFilter)
+            && matchesCategoryFilter(m.mediaType, m.id, transcriptionCategoryFilter)
+        );
+    }
+
+    /**
+     * Único ponto que redesenha #transcriptionMediaList.
+     *   keepScroll:  mantém os blocos já carregados e a posição de rolagem.
+     *   rebuildRows: recria as linhas (dados ou termo destacado mudaram).
+     */
+    function refreshTranscriptionView({ keepScroll = false, rebuildRows = false } = {}) {
+        const base = transcriptionFilterBase();
+        const term = lastTranscriptionSearchTerm.trim();
+        const ended = base ? base.filter(m => m.transcription_status === 'ended').length : 0;
+        $('#transcribedCountAll').text(base ? `(${base.length})` : '(…)');
+        $('#transcribedCountYes').text(base ? `(${ended})` : '(…)');
+        $('#transcribedCountNo').text(base ? `(${base.length - ended})` : '(…)');
+
+        filteredTranscriptionMedia = base ? base.filter(matchesTranscribedFilter) : [];
+
+        const container = document.getElementById('transcriptionMediaList');
+        if (term !== transcriptionViewTerm) rebuildRows = true;
+        transcriptionViewTerm = term;
+
+        if (!filteredTranscriptionMedia.length) {
+            transcriptionRowByKey.clear();
+            transcriptionRenderedCount = 0;
+            transcriptionListObserver.disconnect();
+            renderTranscriptionEmptyState(base, term);
+            updateTranscriptionToolbar();
+            return;
+        }
+
+        const anchor = keepScroll ? captureTranscriptionScroll(container) : null;
+        transcriptionRenderedCount = Math.min(
+            filteredTranscriptionMedia.length,
+            keepScroll ? Math.max(TRANSCRIPTION_BLOCK_SIZE, transcriptionRenderedCount) : TRANSCRIPTION_BLOCK_SIZE
+        );
+        if (rebuildRows) transcriptionRowByKey.clear();
+        syncTranscriptionRows(container);
+        if (anchor) restoreTranscriptionScroll(container, anchor);
+        else container.scrollTop = 0;
+        updateTranscriptionToolbar();
+    }
+
+    // Deixa no DOM exatamente as primeiras `transcriptionRenderedCount` linhas
+    // da lista filtrada, reaproveitando as que já existem.
+    function syncTranscriptionRows(container) {
+        const target = filteredTranscriptionMedia.slice(0, transcriptionRenderedCount);
+        const wanted = new Set(target.map(transcriptionKey));
+        transcriptionRowByKey.forEach((row, key) => {
+            if (!wanted.has(key)) transcriptionRowByKey.delete(key);
+        });
+        const kept = new Set(transcriptionRowByKey.values());
+        Array.from(container.children).forEach(child => {
+            if (!kept.has(child)) $(child).remove();
+        });
+
+        let cursor = container.firstElementChild;
+        target.forEach(media => {
+            const key = transcriptionKey(media);
+            let row = transcriptionRowByKey.get(key);
+            if (row && row === cursor) {
+                cursor = cursor.nextElementSibling;
+                return;
+            }
+            if (!row) {
+                row = buildTranscriptionRow(media)[0];
+                transcriptionRowByKey.set(key, row);
+            }
+            container.insertBefore(row, cursor);
+        });
+
+        // Sentinela da rolagem. observe() de novo força uma avaliação: se o
+        // sentinela continuar visível após um bloco curto, o próximo é pedido.
+        transcriptionListObserver.disconnect();
+        const remaining = filteredTranscriptionMedia.length - transcriptionRenderedCount;
+        if (remaining > 0) {
+            const sentinel = $(`
+                <div class="yd-list-sentinel">Mais ${remaining} ${remaining === 1 ? 'mídia' : 'mídias'} ao rolar…</div>
+            `)[0];
+            container.append(sentinel);
+            transcriptionListObserver.observe(sentinel);
+        }
+    }
+
+    const transcriptionListObserver = new IntersectionObserver((entries) => {
+        if (!entries.some(entry => entry.isIntersecting)) return;
+        if (transcriptionRenderedCount >= filteredTranscriptionMedia.length) return;
+        transcriptionRenderedCount = Math.min(
+            filteredTranscriptionMedia.length,
+            transcriptionRenderedCount + TRANSCRIPTION_BLOCK_SIZE
+        );
+        syncTranscriptionRows(document.getElementById('transcriptionMediaList'));
+        updateTranscriptionToolbar();
+    }, { root: document.getElementById('transcriptionMediaList'), rootMargin: '300px 0px' });
+
+    // Âncora = linhas a partir da primeira visível; se ela sair da lista (ex.:
+    // concluiu com o filtro "Não" ativo), vale a próxima que continuar nela.
+    function captureTranscriptionScroll(container) {
+        const top = container.getBoundingClientRect().top;
+        const candidates = [];
+        transcriptionRowByKey.forEach((row, key) => {
+            const rect = row.getBoundingClientRect();
+            if (rect.bottom > top) candidates.push({ key, offset: rect.top - top });
+        });
+        candidates.sort((a, b) => a.offset - b.offset);
+        return { scrollTop: container.scrollTop, candidates };
+    }
+
+    function restoreTranscriptionScroll(container, anchor) {
+        if (!anchor.scrollTop) return;  // no topo, continua no topo
+        container.scrollTop = anchor.scrollTop;
+        const found = anchor.candidates.find(c => transcriptionRowByKey.has(c.key));
+        if (!found) return;
+        const row = transcriptionRowByKey.get(found.key);
+        const offset = row.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        container.scrollTop += offset - found.offset;
+    }
+
+    function renderTranscriptionEmptyState(base, term) {
         const container = $('#transcriptionMediaList');
-        container.empty();
-
-        const hasMediaBeforeFilter = mediaList.length > 0;
-        mediaList = mediaList.filter(matchesTranscribedFilter);
-
-        if (mediaList.length === 0) {
-            if (hasMediaBeforeFilter) {
-                container.html(`
-                    <div class="yd-empty-state">
-                        <i class="bi bi-funnel yd-empty-state__icon"></i>
-                        <p class="yd-empty-state__title">Nenhuma mídia ${transcribedFilter === 'yes' ? 'transcrita' : 'não transcrita'}${searchTerm ? ` para "${escapeHtml(searchTerm)}"` : ''}</p>
-                        <p class="yd-empty-state__desc">Altere o filtro "Transcrito" para ver as demais mídias.</p>
-                    </div>
-                `);
-                return;
-            }
-            if (searchTerm) {
-                container.html(`
-                    <div class="yd-empty-state">
-                        <i class="bi bi-search yd-empty-state__icon"></i>
-                        <p class="yd-empty-state__title">Nenhum resultado para "${escapeHtml(searchTerm)}"</p>
-                        <p class="yd-empty-state__desc">Tente outra palavra ou alterne o modo de busca (Título/Conteúdo).</p>
-                        <button type="button" class="btn btn-sm btn-outline-secondary mt-2" id="clearTranscriptionSearchInline">
-                            <i class="bi bi-x-lg me-1"></i>Limpar busca
-                        </button>
-                    </div>
-                `);
-                container.find('#clearTranscriptionSearchInline').on('click', () => {
-                    $('#searchTranscriptionInput').val('').trigger('input');
-                });
-                return;
-            }
+        if (base === null) {
+            container.html(`
+                <div class="yd-empty-state">
+                    <div class="spinner-border text-danger mb-3" role="status"><span class="visually-hidden">Buscando...</span></div>
+                    <p class="mb-0">Buscando "${escapeHtml(term)}" nas transcrições...</p>
+                </div>
+            `);
+            return;
+        }
+        if (!currentTranscriptionMedia.length) {
             container.html(`
                 <div class="yd-empty-state">
                     <i class="bi bi-collection yd-empty-state__icon"></i>
@@ -2382,101 +2581,140 @@ $(document).ready(function() {
             `);
             return;
         }
+        const hasFilters = transcribedFilter !== 'all' || transcriptionTypeFilter !== 'all' || !!transcriptionCategoryFilter;
+        const title = hasFilters
+            ? `Nenhuma mídia com estes filtros${term ? ` para "${escapeHtml(term)}"` : ''}`
+            : `Nenhum resultado para "${escapeHtml(term)}"`;
+        container.html(`
+            <div class="yd-empty-state">
+                <i class="bi ${hasFilters ? 'bi-funnel' : 'bi-search'} yd-empty-state__icon"></i>
+                <p class="yd-empty-state__title">${title}</p>
+                <p class="yd-empty-state__desc">${hasFilters
+                    ? 'Altere os filtros de tipo, categoria ou "Transcrito" para ver as demais mídias.'
+                    : 'Tente outra palavra ou alterne o modo de busca (Título/Conteúdo).'}</p>
+                <div class="d-flex gap-2 justify-content-center flex-wrap mt-2">
+                    ${hasFilters ? `
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-tx-empty="filters">
+                        <i class="bi bi-funnel me-1"></i>Limpar filtros
+                    </button>` : ''}
+                    ${term ? `
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-tx-empty="search">
+                        <i class="bi bi-x-lg me-1"></i>Limpar busca
+                    </button>` : ''}
+                </div>
+            </div>
+        `);
+    }
 
-        mediaList.forEach(media => {
-            const isAudio = media.mediaType === 'audio';
-            const icon = isAudio ? 'bi-music-note-beamed' : 'bi-camera-video';
-            const typeBadge = isAudio ?
-                '<span class="yd-badge yd-badge--audio"><i class="bi bi-music-note me-1"></i>Áudio</span>' :
-                '<span class="yd-badge yd-badge--video"><i class="bi bi-camera-video me-1"></i>Vídeo</span>';
+    // Destaca o termo sobre o texto cru e escapa cada pedaço, para que nem o
+    // título nem o termo injetem HTML (nem casem com entidades como &amp;).
+    function highlightEscaped(text, term) {
+        if (!term) return escapeHtml(text);
+        return String(text).split(new RegExp(`(${escapeRegex(term)})`, 'gi'))
+            .map((part, i) => (i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)))
+            .join('');
+    }
 
-            const transcriptionStatus = getTranscriptionStatusBadge(media.transcription_status);
-            const thumbClass = isAudio ? 'yd-media-thumb--audio' : 'yd-media-thumb--video';
-            const titleHtml = searchTerm
-                ? highlightText(media.title || media.name || '', searchTerm)
-                : (media.title || media.name || '');
-            const snippetKey = useCompositeKey ? `${media.id}|${media.mediaType}` : media.id;
-            const snippetData = snippetsByFileId ? snippetsByFileId[snippetKey] : null;
-            const snippetHtml = snippetData
-                ? `<div class="yd-search-snippet" title="Trecho com a ocorrência (${snippetData.match_count} match${snippetData.match_count > 1 ? 'es' : ''})">${snippetData.snippet}</div>`
-                : '';
+    function buildTranscriptionRow(media) {
+        const isAudio = media.mediaType === 'audio';
+        const icon = isAudio ? 'bi-music-note-beamed' : 'bi-camera-video';
+        const typeBadge = isAudio ?
+            '<span class="yd-badge yd-badge--audio"><i class="bi bi-music-note me-1"></i>Áudio</span>' :
+            '<span class="yd-badge yd-badge--video"><i class="bi bi-camera-video me-1"></i>Vídeo</span>';
+        const key = transcriptionKey(media);
+        const title = media.title || media.name || String(media.id);
+        const snippetData = transcriptionSearchMode === 'content' && transcriptionViewTerm.length >= 2
+            ? transcriptionContentResult?.snippets.get(key)
+            : null;
+        // `snippet` já vem escapado do servidor, só com <mark>.
+        const snippetHtml = snippetData
+            ? `<div class="yd-search-snippet" title="Trecho com a ocorrência (${Number(snippetData.match_count) || 0} no total)">${snippetData.snippet}</div>`
+            : '';
 
-            const playLabel = media.mediaType === 'audio' ? 'Reproduzir áudio' : 'Reproduzir vídeo';
-            const item = $(`
-                <div class="yd-media-item yd-clickable" data-id="${media.id}" data-type="${media.mediaType}" role="button" tabindex="0" title="${playLabel}">
-                    <div class="d-flex w-100 align-items-center">
-                        <div class="me-3">
-                            <div class="yd-media-thumb ${thumbClass}">
-                                <i class="bi ${icon}"></i>
-                            </div>
+        // A linha não é role="button": isso esconderia checkbox, ações e motivo
+        // da falha dos leitores de tela. O título é o botão de reprodução.
+        const item = $(`
+            <div class="yd-media-item yd-clickable yd-transcription-row" data-id="${escapeHtml(media.id)}" data-type="${media.mediaType}">
+                <div class="yd-transcription-row__inner">
+                    <label class="yd-transcription-row__select" title="Selecionar">
+                        <input type="checkbox" class="form-check-input js-tx-select" aria-label="Selecionar ${escapeHtml(title)}" ${selectedTranscriptions.has(key) ? 'checked' : ''}>
+                    </label>
+                    <div class="yd-media-thumb ${isAudio ? 'yd-media-thumb--audio' : 'yd-media-thumb--video'}">
+                        <i class="bi ${icon}"></i>
+                    </div>
+                    <div class="yd-transcription-row__body">
+                        <h6 class="yd-media-title text-truncate">
+                            <button type="button" class="yd-transcription-row__play js-tx-play" title="${isAudio ? 'Reproduzir áudio' : 'Reproduzir vídeo'}: ${escapeHtml(title)}">${highlightEscaped(title, transcriptionViewTerm)}</button>
+                        </h6>
+                        <div class="yd-media-meta">
+                            ${typeBadge}
+                            <span class="ms-2"><i class="bi bi-hdd me-1"></i>${formatFileSize(media.filesize)}</span>
+                            <span class="ms-2"><i class="bi bi-calendar me-1"></i>${formatDate(media.modified_date)}</span>
                         </div>
-                        <div class="flex-grow-1 min-width-0">
-                            <h6 class="yd-media-title text-truncate">${titleHtml}</h6>
-                            <div class="yd-media-meta">
-                                ${typeBadge}
-                                <span class="ms-2"><i class="bi bi-hdd me-1"></i>${formatFileSize(media.filesize)}</span>
-                                <span class="ms-2"><i class="bi bi-calendar me-1"></i>${formatDate(media.modified_date)}</span>
-                            </div>
-                            ${mediaCategoryChipsHtml(media.mediaType, media.id)}
-                            ${snippetHtml}
-                        </div>
-                        <div class="ms-2 yd-action-group">
-                            ${transcriptionStatus}
-                            ${mediaLibraryButtonsHtml()}
-                            <button class="btn btn-sm btn-outline-info yd-action-btn view-transcription-btn" data-id="${media.id}"
-                                    title="Ver Transcrição" ${media.transcription_status !== 'ended' ? 'disabled' : ''}>
-                                <i class="bi bi-eye"></i>
-                            </button>
-                            <button class="btn btn-sm btn-danger yd-action-btn start-transcription-btn" data-id="${media.id}"
-                                    title="Transcrever" ${media.transcription_status === 'started' || media.transcription_status === 'queued' ? 'disabled' : ''}>
-                                <i class="bi bi-file-text"></i>
-                            </button>
-                            <button class="btn btn-sm btn-outline-danger yd-action-btn delete-transcription-btn" data-id="${media.id}"
-                                    title="${media.transcription_status === 'started' || media.transcription_status === 'queued' ? 'Cancelar Transcrição' : 'Excluir Transcrição'}"
-                                    ${media.transcription_status === 'none' || media.transcription_status === 'error' ? 'disabled' : ''}>
-                                <i class="bi bi-trash"></i>
-                            </button>
-                        </div>
+                        ${mediaCategoryChipsHtml(media.mediaType, media.id)}
+                        <div class="yd-transcription-error js-tx-error" hidden></div>
+                        ${snippetHtml}
+                    </div>
+                    <div class="yd-action-group">
+                        <span class="js-tx-status"></span>
+                        ${mediaLibraryButtonsHtml()}
+                        <span class="yd-transcription-row__actions js-tx-actions"></span>
                     </div>
                 </div>
-            `);
+            </div>
+        `);
+        bindMediaLibraryButtons(item, media.mediaType, media, 'transcription');
+        patchTranscriptionRow(item, media);
+        return item;
+    }
 
-            bindMediaLibraryButtons(item, media.mediaType, media, 'transcription');
+    // Aplica à linha tudo o que depende do status, sem recriá-la.
+    function patchTranscriptionRow($row, media) {
+        const status = media.transcription_status;
+        const active = isTranscriptionActive(media);
+        const busy = submittingTranscriptions.has(transcriptionKey(media));
+        const ended = status === 'ended';
+        const failed = status === 'error';
 
-            item.find('.start-transcription-btn').on('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                startTranscription(media.id);
-            });
+        $row.find('.js-tx-status').html(getTranscriptionStatusBadge(status));
+        $row.find('.js-tx-error').prop('hidden', !failed).html(failed
+            ? `<i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i><span><strong>Motivo da falha:</strong> ${escapeHtml(media.transcription_error || 'Motivo não registrado')}</span>`
+            : '');
 
-            item.find('.view-transcription-btn').on('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                viewTranscription(media.id, media.title || media.name, media.name);
-            });
+        const startLabel = ended ? 'Transcrever novamente' : failed ? 'Tentar novamente' : 'Transcrever';
+        const startIcon = ended || failed ? 'bi-arrow-repeat' : 'bi-file-text';
+        const startClass = ended ? 'btn-outline-secondary' : failed ? 'btn-danger yd-action-btn--text' : 'btn-danger';
+        const deleteLabel = active ? 'Cancelar Transcrição' : 'Excluir Transcrição';
 
-            item.find('.delete-transcription-btn').on('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                confirmDeleteTranscription(media.id, media.title || media.name, media.transcription_status);
-            });
-
-            // Click no body do item → troca para a aba correspondente e reproduz.
-            // Cliques nas action-buttons (acima) usam stopPropagation, então não disparam aqui.
-            const triggerPlay = (e) => {
-                if (e.target.closest('.yd-action-group')) return;
-                e.preventDefault();
-                playFromTranscriptionItem(media);
-            };
-            item.on('click', triggerPlay);
-            item.on('keydown', (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    triggerPlay(e);
-                }
-            });
-
-            container.append(item);
-        });
+        const $actions = $row.find('.js-tx-actions');
+        const focused = $actions[0].contains(document.activeElement)
+            ? document.activeElement.getAttribute('data-tx-action')
+            : null;
+        $actions.html(`
+            <button type="button" class="btn btn-sm btn-outline-info yd-action-btn view-transcription-btn" data-tx-action="view"
+                    title="Ver Transcrição" aria-label="Ver Transcrição" ${ended ? '' : 'disabled'}>
+                <i class="bi bi-eye"></i>
+            </button>
+            ${ended ? `
+            <button type="button" class="btn btn-sm btn-outline-secondary yd-action-btn" data-tx-action="download"
+                    title="Baixar transcrição (.md)" aria-label="Baixar transcrição (.md)">
+                <i class="bi bi-download"></i>
+            </button>` : ''}
+            <button type="button" class="btn btn-sm ${startClass} yd-action-btn start-transcription-btn" data-tx-action="start"
+                    title="${startLabel}" aria-label="${startLabel}" ${active || busy ? 'disabled' : ''}>
+                <i class="bi ${startIcon}"></i>${failed ? `<span>${startLabel}</span>` : ''}
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-danger yd-action-btn delete-transcription-btn" data-tx-action="delete"
+                    title="${deleteLabel}" aria-label="${deleteLabel}" ${ended || active ? '' : 'disabled'}>
+                <i class="bi bi-trash"></i>
+            </button>
+        `);
+        if (focused) {
+            const next = $actions.find(`[data-tx-action="${focused}"]:enabled`)[0]
+                || $actions.find('button:enabled')[0]
+                || $row.find('.js-tx-select')[0];
+            next.focus({ preventScroll: true });
+        }
     }
 
     function getTranscriptionStatusBadge(status) {
@@ -2484,229 +2722,505 @@ $(document).ready(function() {
             'ended': '<span class="yd-badge yd-badge--transcribed"><i class="bi bi-check-circle me-1"></i>Transcrito</span>',
             'queued': '<span class="yd-badge yd-badge--processing"><i class="bi bi-clock-history me-1"></i>Aguardando</span>',
             'started': '<span class="yd-badge yd-badge--processing"><i class="bi bi-hourglass-split me-1"></i>Em andamento</span>',
-            'error': '<span class="yd-badge yd-badge--not-transcribed"><i class="bi bi-dash-circle me-1"></i>Não transcrito</span>',
+            'error': '<span class="yd-badge yd-badge--error"><i class="bi bi-x-circle me-1"></i>Falhou</span>',
             'none': '<span class="yd-badge yd-badge--not-transcribed"><i class="bi bi-dash-circle me-1"></i>Não transcrito</span>'
         };
         return badges[status] || badges['none'];
     }
 
-    async function startTranscription(fileId) {
+    // Atualiza cache e linha (se desenhada). Não refaz a lista: quem chama
+    // termina com refreshTranscriptionView({ keepScroll: true }).
+    function setTranscriptionStatus(media, status, error = null) {
+        media.transcription_status = status;
+        media.transcription_error = status === 'error' ? error : null;
+        patchTranscriptionRowOf(media);
+    }
+
+    function patchTranscriptionRowOf(media) {
+        const row = transcriptionRowByKey.get(transcriptionKey(media));
+        if (row) patchTranscriptionRow($(row), media);
+    }
+
+    // --- Ações das linhas (delegadas: a lista é desenhada em blocos) ---
+
+    function transcriptionMediaOf(element) {
+        const row = element.closest('.yd-transcription-row');
+        return row ? transcriptionByKey.get(`${row.dataset.id}|${row.dataset.type}`) : undefined;
+    }
+
+    $('#transcriptionMediaList')
+        .on('change', '.js-tx-select', function() {
+            const media = transcriptionMediaOf(this);
+            if (!media) return;
+            if (this.checked) selectedTranscriptions.add(transcriptionKey(media));
+            else selectedTranscriptions.delete(transcriptionKey(media));
+            updateTranscriptionToolbar();
+        })
+        .on('click', '[data-tx-action]', function(e) {
+            // A ação recria os botões; sem isto o clique chegaria à linha com o
+            // alvo já fora do DOM e dispararia a reprodução.
+            e.stopPropagation();
+            const media = transcriptionMediaOf(this);
+            if (!media) return;
+            const action = this.getAttribute('data-tx-action');
+            if (action === 'view') {
+                viewTranscription(media.id, media.title || media.name, media.name, media.mediaType);
+            } else if (action === 'download') {
+                downloadTranscriptionOf(media, this);
+            } else if (action === 'start') {
+                if (media.transcription_status === 'ended') confirmRetranscription(media);
+                else startTranscription(media);
+            } else if (action === 'delete') {
+                confirmDeleteTranscription(media.id, media.title || media.name, media.transcription_status, media.mediaType);
+            }
+        })
+        .on('click', '[data-tx-empty]', function() {
+            if (this.getAttribute('data-tx-empty') === 'search') {
+                $('#searchTranscriptionInput').val('').trigger('input').trigger('focus');
+                return;
+            }
+            transcribedFilter = 'all';
+            transcriptionTypeFilter = 'all';
+            transcriptionCategoryFilter = '';
+            $('#transcribedFilterAll, #transcriptionTypeAll').prop('checked', true);
+            $('#transcriptionCategoryFilter').val('');
+            refreshTranscriptionView();
+        })
+        // Click no corpo do item → troca para a aba correspondente e reproduz.
+        .on('click', '.yd-transcription-row', function(e) {
+            if (e.target.closest('.yd-action-group, .yd-transcription-row__select, .yd-transcription-error')) return;
+            const media = transcriptionMediaOf(this);
+            if (media) playFromTranscriptionItem(media);
+        });
+
+    // --- Seleção, lote e .zip ---
+
+    function selectedTranscriptionMedia() {
+        return Array.from(selectedTranscriptions, key => transcriptionByKey.get(key)).filter(Boolean);
+    }
+
+    // .zip: selecionadas já transcritas; sem seleção, todas as filtradas transcritas.
+    function transcriptionZipItems() {
+        const source = selectedTranscriptions.size ? selectedTranscriptionMedia() : filteredTranscriptionMedia;
+        return source.filter(m => m.transcription_status === 'ended');
+    }
+
+    function updateTranscriptionToolbar() {
+        const total = filteredTranscriptionMedia.length;
+        const selectedInView = filteredTranscriptionMedia
+            .filter(m => selectedTranscriptions.has(transcriptionKey(m))).length;
+        const selected = selectedTranscriptions.size;
+        const hidden = selected - selectedInView;
+        const eligible = selectedTranscriptionMedia().filter(canTranscribe).length;
+        const zip = transcriptionZipItems().length;
+
+        $('#transcriptionSelectAll')
+            .prop('disabled', !total)
+            .prop('checked', total > 0 && selectedInView === total)
+            .prop('indeterminate', selectedInView > 0 && selectedInView < total);
+        $('#transcriptionSelectAllCount').text(`(${total})`);
+        $('#transcriptionSelectionInfo').text(selected
+            ? `${selected} ${selected === 1 ? 'selecionada' : 'selecionadas'}${hidden ? ` (${hidden} fora do filtro)` : ''}`
+            : '');
+        $('#clearTranscriptionSelectionBtn').toggleClass('d-none', !selected);
+        $('#transcribeSelectedCount').text(`(${eligible})`);
+        $('#transcribeSelectedBtn').prop('disabled', !eligible || transcriptionBatchBusy);
+        $('#downloadZipCount').text(`(${zip})`);
+        $('#downloadTranscriptionsZipBtn')
+            .prop('disabled', !zip || transcriptionDownloadBusy)
+            .attr('title', selected
+                ? 'Baixar as transcrições das mídias selecionadas'
+                : 'Baixar as transcrições de todas as mídias filtradas');
+        $('#transcriptionShownInfo').text(total ? `${transcriptionRenderedCount} de ${total} na tela` : '');
+    }
+
+    function syncTranscriptionCheckboxes() {
+        transcriptionRowByKey.forEach((row, key) => {
+            $(row).find('.js-tx-select').prop('checked', selectedTranscriptions.has(key));
+        });
+        updateTranscriptionToolbar();
+    }
+
+    $('#transcriptionSelectAll').on('change', function() {
+        filteredTranscriptionMedia.forEach(media => {
+            if (this.checked) selectedTranscriptions.add(transcriptionKey(media));
+            else selectedTranscriptions.delete(transcriptionKey(media));
+        });
+        syncTranscriptionCheckboxes();
+    });
+
+    $('#clearTranscriptionSelectionBtn').on('click', () => {
+        selectedTranscriptions.clear();
+        syncTranscriptionCheckboxes();
+        $('#transcriptionSelectAll').trigger('focus');
+    });
+
+    const transcribeConfirmModalEl = document.getElementById('transcribeConfirmModal');
+    const transcribeConfirmModal = new bootstrap.Modal(transcribeConfirmModalEl);
+    let pendingTranscribeConfirm = null;
+
+    function openTranscribeConfirm({ title, bodyHtml, confirmLabel, onConfirm }) {
+        pendingTranscribeConfirm = onConfirm;
+        $('#transcribeConfirmTitle').text(title);
+        $('#transcribeConfirmBody').html(bodyHtml);
+        $('#transcribeConfirmProvider').text($('#transcriptionProvider option:selected').text());
+        $('#transcribeConfirmLanguage').text($('#transcriptionLanguage option:selected').text());
+        $('#transcribeConfirmBtnLabel').text(confirmLabel);
+        transcribeConfirmModal.show();
+    }
+
+    $('#transcribeConfirmBtn').on('click', () => {
+        const onConfirm = pendingTranscribeConfirm;
+        pendingTranscribeConfirm = null;
+        transcribeConfirmModal.hide();
+        if (onConfirm) onConfirm();
+    });
+    transcribeConfirmModalEl.addEventListener('hidden.bs.modal', () => {
+        pendingTranscribeConfirm = null;
+    });
+
+    function confirmRetranscription(media) {
+        openTranscribeConfirm({
+            title: 'Transcrever novamente',
+            bodyHtml: `
+                <p class="fw-bold mb-2 text-break">${escapeHtml(media.title || media.name || media.id)}</p>
+                <p class="mb-0">A transcrição atual será substituída quando a nova terminar. Até lá, o texto atual é mantido.</p>
+            `,
+            confirmLabel: 'Transcrever novamente',
+            onConfirm: () => startTranscription(media, { overwrite: true }),
+        });
+    }
+
+    $('#transcribeSelectedBtn').on('click', () => {
+        const chosen = selectedTranscriptionMedia();
+        const eligible = chosen.filter(canTranscribe);
+        if (!eligible.length) return;
+        const n = eligible.length;
+        const ignored = chosen.length - n;
+        const inView = new Set(filteredTranscriptionMedia.map(transcriptionKey));
+        const hidden = eligible.filter(m => !inView.has(transcriptionKey(m))).length;
+        openTranscribeConfirm({
+            title: 'Transcrever selecionadas',
+            bodyHtml: `
+                <p class="mb-2"><strong>${n} ${n === 1 ? 'mídia será enviada' : 'mídias serão enviadas'}</strong> para a fila de transcrição.</p>
+                ${ignored ? `<p class="small text-body-secondary mb-1">${ignored} ${ignored === 1 ? 'selecionada fica' : 'selecionadas ficam'} de fora por já ${ignored === 1 ? 'estar transcrita ou na fila' : 'estarem transcritas ou na fila'}.</p>` : ''}
+                ${hidden ? `<p class="small text-body-secondary mb-0">${hidden} ${hidden === 1 ? 'está' : 'estão'} fora do filtro atual.</p>` : ''}
+            `,
+            confirmLabel: `Transcrever ${n}`,
+            onConfirm: () => transcribeBatch(eligible.map(transcriptionKey)),
+        });
+    });
+
+    function setButtonBusy($btn, busy) {
+        $btn.attr('aria-busy', busy ? 'true' : null);
+        $btn.find('.bi').toggleClass('d-none', busy);
+        $btn.find('.spinner-border').remove();
+        if (busy) $btn.prepend('<span class="spinner-border spinner-border-sm" aria-hidden="true"></span>');
+    }
+
+    async function transcribeBatch(keys) {
+        // O status pode ter mudado com o modal aberto.
+        const medias = keys.map(key => transcriptionByKey.get(key)).filter(m => m && canTranscribe(m));
+        if (!medias.length) {
+            showToast('Nenhuma das selecionadas precisa de transcrição', 'info');
+            return;
+        }
+        const provider = $('#transcriptionProvider').val();
+        const language = $('#transcriptionLanguage').val();
+        const result = { submitted: [], skipped: [], failed: [] };
+
+        transcriptionBatchBusy = true;
+        setButtonBusy($('#transcribeSelectedBtn'), true);
+        $('#transcriptionBatchResult').addClass('d-none');
+        medias.forEach(media => {
+            submittingTranscriptions.add(transcriptionKey(media));
+            patchTranscriptionRowOf(media);
+        });
+        updateTranscriptionToolbar();
+
+        for (let i = 0; i < medias.length; i += TRANSCRIPTION_BATCH_LIMIT) {
+            const items = medias.slice(i, i + TRANSCRIPTION_BATCH_LIMIT)
+                .map(m => ({ file_id: m.id, media_type: m.mediaType }));
+            try {
+                const response = await libraryRequest('POST', '/audio/transcribe/batch', { items, provider, language });
+                result.submitted.push(...(response.submitted || []));
+                result.skipped.push(...(response.skipped || []));
+                result.failed.push(...(response.failed || []));
+            } catch (error) {
+                console.error('Error transcribing batch:', error);
+                const detail = apiErrorMessage(error, 'Erro ao enviar o lote');
+                result.failed.push(...items.map(item => ({ ...item, detail })));
+            }
+        }
+
+        transcriptionMutationSeq++;
+        const keyOf = (item) => `${item.file_id}|${item.media_type}`;
+        if (!transcriptionBatch) transcriptionBatch = { pending: new Set(), ended: 0, failed: 0 };
+        medias.forEach(media => submittingTranscriptions.delete(transcriptionKey(media)));
+        result.submitted.forEach(item => {
+            const media = transcriptionByKey.get(keyOf(item));
+            selectedTranscriptions.delete(keyOf(item));
+            if (!media) return;
+            media.transcription_status = 'queued';
+            media.transcription_error = null;
+            transcriptionBatch.pending.add(keyOf(item));
+        });
+        result.skipped.forEach(item => selectedTranscriptions.delete(keyOf(item)));
+        if (!transcriptionBatch.pending.size) transcriptionBatch = null;
+        medias.forEach(media => {
+            const current = transcriptionByKey.get(transcriptionKey(media));
+            if (current) patchTranscriptionRowOf(current);
+        });
+
+        transcriptionBatchBusy = false;
+        setButtonBusy($('#transcribeSelectedBtn'), false);
+        syncTranscriptionCheckboxes();
+        refreshTranscriptionView({ keepScroll: true });
+        showTranscriptionBatchResult(result);
+        startTranscriptionStatusPoller();
+        // Puladas e falhas: o servidor pode ter um status que o cache não tem.
+        if (result.skipped.length || result.failed.length) loadTranscriptionMediaList();
+    }
+
+    function showTranscriptionBatchResult({ submitted, skipped, failed }) {
+        const nameOf = (item) => {
+            const media = transcriptionByKey.get(`${item.file_id}|${item.media_type}`);
+            return media ? (media.title || media.name || media.id) : item.file_id;
+        };
+        const $box = $('#transcriptionBatchResult')
+            .removeClass('d-none alert-success alert-warning alert-danger')
+            .addClass(!failed.length ? 'alert-success' : submitted.length ? 'alert-warning' : 'alert-danger');
+        $box.find('.js-tx-batch-text').html(`
+            <strong>Lote enviado.</strong>
+            Enviadas: ${submitted.length} · Puladas: ${skipped.length} · Falhas: ${failed.length}
+            ${failed.length ? `
+            <details class="mt-1">
+                <summary>Ver falhas</summary>
+                <ul class="mb-0 mt-1 yd-batch-failures">
+                    ${failed.map(item => `<li>${escapeHtml(nameOf(item))}: ${escapeHtml(item.detail || 'Motivo não registrado')}</li>`).join('')}
+                </ul>
+            </details>` : ''}
+        `);
+    }
+
+    $('#transcriptionBatchResultClose').on('click', () => {
+        $('#transcriptionBatchResult').addClass('d-none');
+        $('#transcriptionSelectAll').trigger('focus');
+    });
+
+    $('#downloadTranscriptionsZipBtn').on('click', async () => {
+        if (transcriptionDownloadBusy) return;
+        const items = transcriptionZipItems().map(m => ({ file_id: m.id, media_type: m.mediaType }));
+        if (!items.length) return;
+        const $btn = $('#downloadTranscriptionsZipBtn');
+        transcriptionDownloadBusy = true;
+        setButtonBusy($btn, true);
+        updateTranscriptionToolbar();
+        try {
+            for (let i = 0; i < items.length; i += TRANSCRIPTION_BATCH_LIMIT) {
+                const response = await fetch(`${API_BASE_URL}/transcription/download`, {
+                    method: 'POST',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify({ items: items.slice(i, i + TRANSCRIPTION_BATCH_LIMIT) })
+                });
+                if (!response.ok) {
+                    const error = new Error(`HTTP ${response.status}`);
+                    error.status = response.status;
+                    throw error;
+                }
+                const part = i / TRANSCRIPTION_BATCH_LIMIT + 1;
+                saveBlob(await response.blob(), part > 1 ? `transcricoes-${part}.zip` : 'transcricoes.zip');
+            }
+            showToast('Download iniciado!', 'success');
+        } catch (error) {
+            console.error('Error downloading transcriptions:', error);
+            if (error.status === 401) authenticate();
+            showToast(error.status === 404
+                ? 'Nenhum arquivo de transcrição foi encontrado para estas mídias'
+                : 'Erro ao baixar as transcrições', 'error');
+        } finally {
+            transcriptionDownloadBusy = false;
+            setButtonBusy($btn, false);
+            updateTranscriptionToolbar();
+        }
+    });
+
+    async function startTranscription(media, { overwrite = false } = {}) {
         if (!authToken) {
             showToast('Não autenticado', 'error');
             return;
         }
+        const key = transcriptionKey(media);
+        if (submittingTranscriptions.has(key)) return;
 
-        const provider = $('#transcriptionProvider').val();
-        const language = $('#transcriptionLanguage').val();
+        // Envio NÃO-bloqueante: só o botão do item é desabilitado, sem modal de
+        // loading nem recarga da lista, para dar para enfileirar vários em sequência.
+        submittingTranscriptions.add(key);
+        patchTranscriptionRowOf(media);
+        updateTranscriptionToolbar();
 
-        // Enfileiramento otimista e NÃO-bloqueante: marca o item como "Aguardando"
-        // e desabilita seu botão imediatamente, sem abrir o modal de loading e sem
-        // recarregar a lista inteira. O modal cobria a tela e o reload recriava
-        // todo o DOM a cada clique, fazendo o botão seguinte "sumir" — o que
-        // impedia enfileirar vários itens em sequência. Agora dá para clicar em
-        // vários rapidamente; cada um vira "Aguardando" e drena conforme a fila.
-        const $btn = $(`.start-transcription-btn[data-id="${fileId}"]`);
-        const $group = $btn.closest('.yd-action-group');
-        $btn.prop('disabled', true);
+        const body = {
+            file_id: media.id,
+            media_type: media.mediaType,
+            provider: $('#transcriptionProvider').val(),
+            language: $('#transcriptionLanguage').val()
+        };
+        if (overwrite) body.overwrite = true;
 
+        let alreadyExists = false;
         try {
-            const response = await $.ajax({
-                url: `${API_BASE_URL}/audio/transcribe`,
-                method: 'POST',
-                headers: getAuthHeaders(),
-                data: JSON.stringify({
-                    file_id: fileId,
-                    provider: provider,
-                    language: language
-                })
-            });
-
-            if (response.status === 'processing' || response.status === 'success') {
-                // Feedback visual imediato no próprio item (sem re-render global).
-                $group.find('.yd-badge').replaceWith(getTranscriptionStatusBadge('queued'));
-                // Mantém o cache em dia para sobreviver a re-renders (busca/aba).
-                // Tipo vem da própria linha (vídeos também têm botão "Transcrever").
-                const mediaType = $btn.closest('.yd-media-item').attr('data-type') || 'audio';
-                updateCachedTranscriptionStatus(fileId, mediaType, 'queued');
-                showToast('Adicionado à fila de transcrição.', 'success');
-                // Poller GLOBAL cuida das transições seguintes (Aguardando→Em
-                // andamento→Transcrito) in-place, para todos os itens ativos.
-                startTranscriptionStatusPoller();
-            } else if (response.message && response.message.includes('já existe')) {
-                $btn.prop('disabled', false);
+            const response = await libraryRequest('POST', '/audio/transcribe', body);
+            alreadyExists = response.status === 'success';
+            // A lista pode ter sido recarregada durante o envio.
+            const current = transcriptionByKey.get(key) || media;
+            transcriptionMutationSeq++;
+            submittingTranscriptions.delete(key);
+            if (alreadyExists) {
+                setTranscriptionStatus(current, 'ended');
                 showToast('Transcrição já existe para este arquivo.', 'info');
-                const media = currentTranscriptionMedia.find(
-                    m => String(m.id) === String(fileId) && m.mediaType === mediaType
-                );
-                viewTranscription(fileId, media?.title || media?.name, media?.name);
             } else {
-                showToast(response.message || 'Adicionado à fila', 'info');
+                if (overwrite) retranscribingKeys.add(key);
+                setTranscriptionStatus(current, 'queued');
+                showToast('Adicionado à fila de transcrição.', 'success');
             }
-
         } catch (error) {
-            $btn.prop('disabled', false);
             console.error('Error starting transcription:', error);
-            const message = error.responseJSON?.detail || 'Erro ao iniciar transcrição';
-            showToast(message, 'error');
+            if (error.status === 401) authenticate();
+            submittingTranscriptions.delete(key);
+            patchTranscriptionRowOf(transcriptionByKey.get(key) || media);
+            showToast(apiErrorMessage(error, 'Erro ao iniciar transcrição'), 'error');
         }
+        refreshTranscriptionView({ keepScroll: true });
+        startTranscriptionStatusPoller();
+        if (alreadyExists) viewTranscription(media.id, media.title || media.name, media.name, media.mediaType);
     }
 
     // ========================================
     // Poller GLOBAL de status de transcrição
     // ========================================
-    // Substitui o antigo polling POR ITEM (pollTranscriptionStatus). Em vez de
-    // um timer por arquivo clicado e um re-render completo ao concluir, mantemos
     // UM único timer que, a cada ~4s, busca o status de TODOS os itens (áudios +
-    // vídeos, pois a aba mistura os dois) e aplica o resultado IN-PLACE em cada
-    // linha já renderizada — sem recriar o DOM, sem piscar e sem perder o scroll.
+    // vídeos) e compara com o cache currentTranscriptionMedia, não com o DOM:
+    // itens ainda não desenhados ou ocultos pelo filtro também são atualizados.
+    // Linhas desenhadas são ajustadas IN-PLACE, sem piscar nem perder o scroll.
     const TRANSCRIPTION_POLL_INTERVAL_MS = 4000;
     const ACTIVE_TRANSCRIPTION_STATUSES = ['queued', 'started'];
     let transcriptionPollTimer = null;
+    let transcriptionPollInFlight = false;
 
-    // Há alguma linha renderizada em estado ativo (Aguardando/Em andamento)?
-    // É o gatilho para iniciar e a condição de parada do poller.
-    function hasActiveTranscriptionRows() {
-        let active = false;
-        $('#transcriptionMediaList .yd-media-item[data-id]').each(function () {
-            const $row = $(this);
-            const $start = $row.find('.start-transcription-btn');
-            const $view = $row.find('.view-transcription-btn');
-            // Estado ativo = botão "Transcrever" desabilitado e "Ver" desabilitado.
-            // (queued/started desabilitam Transcrever; ended habilita Ver.)
-            if ($start.prop('disabled') && $view.prop('disabled')) {
-                active = true;
-                return false; // break
-            }
-        });
-        return active;
-    }
-
-    // Aplica o novo status numa linha específica (DOM + modelo em cache), sem
-    // re-render. Espelha exatamente o que renderTranscriptionMediaList produz
-    // (linhas ~1170-1183), para que linhas "patcheadas" não divirjam das recém
-    // renderizadas após uma busca/re-render.
-    function patchTranscriptionRow($row, newStatus) {
-        const isActive = ACTIVE_TRANSCRIPTION_STATUSES.includes(newStatus);
-        // Falha = nunca transcrito: mesmos botões de `none` (Transcrever ligado,
-        // Ver/Excluir desligados). O badge de `error` também reusa o visual de none.
-        const isIdle = newStatus === 'none' || newStatus === 'error';
-        const badgeStatus = newStatus === 'error' ? 'none' : newStatus;
-
-        // Badge de status (único .yd-badge dentro do .yd-action-group; o badge
-        // de tipo Áudio/Vídeo fica em .yd-media-meta). Mesmo seletor de startTranscription.
-        $row.find('.yd-action-group .yd-badge').first()
-            .replaceWith(getTranscriptionStatusBadge(badgeStatus));
-
-        // Botão "Transcrever": desabilitado enquanto queued/started.
-        $row.find('.start-transcription-btn').prop('disabled', isActive);
-
-        // Botão "Ver Transcrição": habilitado apenas quando ended.
-        $row.find('.view-transcription-btn').prop('disabled', newStatus !== 'ended');
-
-        // Botão "Excluir/Cancelar": desabilitado quando none/error; título conforme estado.
-        $row.find('.delete-transcription-btn')
-            .prop('disabled', isIdle)
-            .attr('title', isActive ? 'Cancelar Transcrição' : 'Excluir Transcrição');
-    }
-
-    // Localiza no cache (currentTranscriptionMedia) o item correspondente à linha,
-    // casando por id + tipo (áudio/vídeo podem compartilhar id entre as listas).
-    function updateCachedTranscriptionStatus(id, mediaType, newStatus) {
-        const entry = currentTranscriptionMedia.find(
-            m => String(m.id) === String(id) && m.mediaType === mediaType
-        );
-        if (entry) {
-            entry.transcription_status = newStatus;
-        }
+    // Há algum item ativo (Aguardando/Em andamento)? É o gatilho para iniciar e
+    // a condição de parada do poller.
+    function hasActiveTranscriptions() {
+        return currentTranscriptionMedia.some(isTranscriptionActive);
     }
 
     async function pollTranscriptionStatusTick() {
-        if (!authToken) {
+        if (!authToken || !hasActiveTranscriptions()) {
             stopTranscriptionStatusPoller();
             return;
         }
+        if (transcriptionPollInFlight) return;
 
-        // Só vale a pena buscar se ainda houver itens ativos visíveis.
-        if (!hasActiveTranscriptionRows()) {
-            stopTranscriptionStatusPoller();
-            return;
-        }
-
+        transcriptionPollInFlight = true;
+        const loadSeq = transcriptionLoadSeq;
+        const mutation = transcriptionMutationSeq;
         try {
             const [audioResponse, videoResponse] = await Promise.all([
                 $.ajax({ url: `${API_BASE_URL}/audio/list`, method: 'GET', headers: getAuthHeaders() }),
                 $.ajax({ url: `${API_BASE_URL}/video/list-downloads`, method: 'GET', headers: getAuthHeaders() })
             ]);
+            // Pedida antes de um envio/exclusão/recarga: o próximo tick resolve.
+            if (loadSeq !== transcriptionLoadSeq || mutation !== transcriptionMutationSeq) return;
 
-            // Mapa id|tipo -> status, a partir de ambas as listas.
-            const statusByKey = {};
-            (audioResponse.audio_files || []).forEach(a => {
-                statusByKey[`${a.id}|audio`] = a.transcription_status;
-            });
-            (videoResponse.videos || []).forEach(v => {
-                statusByKey[`${v.id}|video`] = v.transcription_status;
-            });
+            // Mapa id|tipo -> mídia no servidor, a partir de ambas as listas.
+            const serverByKey = new Map();
+            (audioResponse.audio_files || []).forEach(a => serverByKey.set(`${a.id}|audio`, a));
+            (videoResponse.videos || []).forEach(v => serverByKey.set(`${v.id}|video`, v));
 
-            let hasNewlyEnded = false;
-
-            // Patcha cada linha já renderizada cujo status mudou.
-            $('#transcriptionMediaList .yd-media-item[data-id]').each(function () {
-                const $row = $(this);
-                const id = $row.attr('data-id');
-                const mediaType = $row.attr('data-type');
-                const newStatus = statusByKey[`${id}|${mediaType}`];
-                if (newStatus === undefined) return;
-
-                // Compara contra o status REAL anterior guardado no cache. O DOM
-                // dos botões não distingue queued de started (ambos só desabilitam
-                // "Transcrever"), então usar o cache é o que permite a transição
-                // Aguardando→Em andamento aparecer. Após o patch, o cache fica
-                // igual ao servidor → ticks seguintes não repetem toast/patch.
-                const entry = currentTranscriptionMedia.find(
-                    m => String(m.id) === String(id) && m.mediaType === mediaType
-                );
-                const prevStatus = entry ? entry.transcription_status : undefined;
-
-                if (newStatus !== prevStatus) {
-                    if (newStatus === 'error') {
-                        showToast('Erro na transcrição', 'error');
-                        // Visual/botões como `none`; cache fica `error` para o
-                        // próximo tick não re-tostar (newStatus === prevStatus).
-                        patchTranscriptionRow($row, 'none');
-                        updateCachedTranscriptionStatus(id, mediaType, 'error');
-                    } else {
-                        patchTranscriptionRow($row, newStatus);
-                        updateCachedTranscriptionStatus(id, mediaType, newStatus);
-                        if (newStatus === 'ended') {
-                            hasNewlyEnded = true;
-                            showToast('Transcrição concluída!', 'success');
-                        }
-                    }
-                }
+            const finished = [];
+            let changed = false;
+            currentTranscriptionMedia.forEach(media => {
+                const server = serverByKey.get(transcriptionKey(media));
+                // Mídia apagada em outro lugar: sai da fila (senão o poller não
+                // pararia); some da lista na próxima recarga.
+                const status = server ? server.transcription_status
+                    : isTranscriptionActive(media) ? 'none' : media.transcription_status;
+                const error = server?.transcription_error || null;
+                if (status === media.transcription_status
+                    && (status !== 'error' || error === (media.transcription_error || null))) return;
+                const wasActive = isTranscriptionActive(media);
+                setTranscriptionStatus(media, status, error);
+                changed = true;
+                if (wasActive && !isTranscriptionActive(media)) finished.push(media);
             });
 
-            // Item recém-concluído não pertence mais ao filtro "Não".
-            if (hasNewlyEnded && transcribedFilter === 'no') {
-                applyTranscriptionSearch();
-            }
+            if (changed) refreshTranscriptionView({ keepScroll: true });
+            announceFinishedTranscriptions(finished);
 
-            // Se nada mais estiver ativo, encerra o ciclo.
-            if (!hasActiveTranscriptionRows()) {
-                stopTranscriptionStatusPoller();
-            }
-
+            if (!hasActiveTranscriptions()) stopTranscriptionStatusPoller();
         } catch (error) {
             console.error('Error polling transcription status:', error);
             if (error.status === 401) {
                 stopTranscriptionStatusPoller();
             }
+        } finally {
+            transcriptionPollInFlight = false;
+        }
+    }
+
+    // Um toast por rodada (o elemento é único: vários se sobrescreveriam). Itens
+    // de um lote só são anunciados juntos, quando o lote inteiro termina.
+    function announceFinishedTranscriptions(finished) {
+        const single = { ended: [], failed: [], redone: 0 };
+        finished.forEach(media => {
+            const key = transcriptionKey(media);
+            const redone = retranscribingKeys.delete(key);
+            const status = media.transcription_status;
+            if (status === 'ended' && isCurrentTranscription(media.id, media.mediaType)) reloadCurrentTranscriptionText();
+            if (transcriptionBatch?.pending.delete(key)) {
+                if (status === 'ended') transcriptionBatch.ended++;
+                else if (status === 'error') transcriptionBatch.failed++;
+                return;
+            }
+            if (status === 'ended' && redone) single.redone++;
+            else if (status === 'ended') single.ended.push(media);
+            else if (status === 'error') single.failed.push(media);
+        });
+
+        const messages = [];
+        const { ended, failed, redone } = single;
+        if (ended.length) {
+            messages.push(ended.length === 1 ? 'Transcrição concluída' : `${ended.length} transcrições concluídas`);
+        }
+        if (redone) {
+            // Sem afirmar sucesso: se a nova versão falhar, o servidor volta o
+            // item para "ended" com o texto antigo, igual a uma conclusão.
+            messages.push(redone === 1 ? 'Retranscrição finalizada' : `${redone} retranscrições finalizadas`);
+        }
+        if (failed.length) {
+            messages.push(failed.length === 1
+                ? `Falha na transcrição de "${failed[0].title || failed[0].name || failed[0].id}"`
+                : `${failed.length} transcrições falharam`);
+        }
+        let hasFailure = failed.length > 0;
+        let hasSuccess = ended.length > 0;
+        if (transcriptionBatch && !transcriptionBatch.pending.size) {
+            const batch = transcriptionBatch;
+            transcriptionBatch = null;
+            if (batch.ended || batch.failed) {
+                messages.push(`Lote encerrado: ${batch.ended} ${batch.ended === 1 ? 'concluída' : 'concluídas'}, ${batch.failed} com falha`);
+                hasFailure = hasFailure || batch.failed > 0;
+                hasSuccess = hasSuccess || batch.ended > 0;
+            }
+        }
+        if (messages.length) {
+            showToast(`${messages.join('. ')}.`, hasFailure ? (hasSuccess || redone ? 'warning' : 'error') : hasSuccess ? 'success' : 'info');
         }
     }
 
     // Singleton: limpa qualquer timer anterior antes de (re)iniciar.
     function startTranscriptionStatusPoller() {
         stopTranscriptionStatusPoller();
-        if (!authToken || !hasActiveTranscriptionRows()) return;
+        if (!authToken || !isTranscriptionPaneActive() || !hasActiveTranscriptions()) return;
         transcriptionPollTimer = setInterval(pollTranscriptionStatusTick, TRANSCRIPTION_POLL_INTERVAL_MS);
     }
 
@@ -2717,7 +3231,41 @@ $(document).ready(function() {
         }
     }
 
-    async function viewTranscription(fileId, title = '', fileName = '') {
+    // media_type sempre: áudio e vídeo podem ter o mesmo id.
+    function transcriptionUrl(fileId, mediaType) {
+        return `${API_BASE_URL}/audio/transcription/${encodeURIComponent(fileId)}?media_type=${mediaType}`;
+    }
+
+    function isCurrentTranscription(fileId, mediaType) {
+        return currentTranscriptionId === fileId && currentTranscriptionType === mediaType;
+    }
+
+    async function fetchTranscriptionText(fileId, mediaType) {
+        const response = await fetch(transcriptionUrl(fileId, mediaType), {
+            headers: { 'Authorization': `Bearer ${authToken}` }
+        });
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        return response.text();
+    }
+
+    // Texto do visualizador ficou velho (retranscrito): troca sem abrir o modal.
+    async function reloadCurrentTranscriptionText() {
+        const fileId = currentTranscriptionId;
+        const mediaType = currentTranscriptionType;
+        try {
+            const text = await fetchTranscriptionText(fileId, mediaType);
+            if (!isCurrentTranscription(fileId, mediaType)) return;
+            currentTranscription = text;
+            $('#transcriptionContent, #transcriptionModalContent')
+                .html(`<pre class="transcription-text mb-0">${escapeHtml(text)}</pre>`);
+        } catch (error) {
+            console.warn('Could not reload transcription text:', error);
+        }
+    }
+
+    async function viewTranscription(fileId, title, fileName, mediaType) {
         if (!authToken) {
             showToast('Não autenticado', 'error');
             return;
@@ -2726,18 +3274,11 @@ $(document).ready(function() {
         try {
             showLoading('Carregando transcrição...');
 
-            const response = await fetch(`${API_BASE_URL}/audio/transcription/${fileId}`, {
-                headers: { 'Authorization': `Bearer ${authToken}` }
-            });
-
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}`);
-            }
-
-            const text = await response.text();
+            const text = await fetchTranscriptionText(fileId, mediaType);
             currentTranscription = text;
             currentTranscriptionId = fileId;
-            currentTranscriptionFileName = fileName || title;
+            currentTranscriptionType = mediaType;
+            currentTranscriptionFileName = fileName || title || '';
 
             hideLoading();
 
@@ -2749,7 +3290,7 @@ $(document).ready(function() {
             $('#deleteTranscriptionBtn').prop('disabled', false);
 
             // Also update modal
-            $('#transcriptionModalLabel').html(`<i class="bi bi-file-text text-danger me-2"></i>${title || 'Transcrição'}`);
+            $('#transcriptionModalLabel').html(`<i class="bi bi-file-text text-danger me-2"></i>${escapeHtml(title || 'Transcrição')}`);
             $('#transcriptionModalContent').html(`<pre class="transcription-text mb-0">${escapeHtml(text)}</pre>`);
             transcriptionModal.show();
 
@@ -2758,12 +3299,6 @@ $(document).ready(function() {
             console.error('Error loading transcription:', error);
             showToast('Erro ao carregar transcrição', 'error');
         }
-    }
-
-    function escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
     }
 
     function copyTranscription() {
@@ -2798,56 +3333,130 @@ $(document).ready(function() {
             return;
         }
 
-        const blob = new Blob([currentTranscription], { type: 'text/markdown' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        const slug = slugifyFileName(currentTranscriptionFileName)
-            || `transcription_${currentTranscriptionId || 'unknown'}`;
-        a.download = `${slug}.md`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-
+        saveTranscriptionMarkdown(currentTranscription, currentTranscriptionFileName, currentTranscriptionId);
         showToast('Download iniciado!', 'success');
     }
 
+    function saveBlob(blob, fileName) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        // Revogar na hora pode abortar o download de arquivos grandes.
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+
+    function saveTranscriptionMarkdown(text, fileName, fileId) {
+        const slug = slugifyFileName(fileName) || `transcription_${fileId || 'unknown'}`;
+        saveBlob(new Blob([text], { type: 'text/markdown' }), `${slug}.md`);
+    }
+
+    // Baixar direto da linha, sem abrir o visualizador.
+    async function downloadTranscriptionOf(media, button) {
+        const $btn = $(button).prop('disabled', true);
+        try {
+            const text = await fetchTranscriptionText(media.id, media.mediaType);
+            saveTranscriptionMarkdown(text, media.name || media.title, media.id);
+            showToast('Download iniciado!', 'success');
+        } catch (error) {
+            console.error('Error downloading transcription:', error);
+            showToast('Erro ao baixar transcrição', 'error');
+        } finally {
+            $btn.prop('disabled', false);
+        }
+    }
+
+    // Visualizador recolhível: recolhido por padrão, estado lembrado.
+    (function initTranscriptionViewer() {
+        const body = document.getElementById('transcriptionViewerBody');
+        const $toggle = $('#transcriptionViewerToggle');
+        let open = false;
+        try {
+            open = localStorage.getItem(TRANSCRIPTION_VIEWER_KEY) === '1';
+        } catch (_) { /* armazenamento indisponível: fica recolhido */ }
+        const sync = (isOpen) => {
+            const label = isOpen ? 'Recolher visualizador' : 'Expandir visualizador';
+            $toggle.attr({ 'aria-expanded': String(isOpen), 'aria-label': label, title: label });
+        };
+        const remember = (isOpen) => {
+            sync(isOpen);
+            try {
+                localStorage.setItem(TRANSCRIPTION_VIEWER_KEY, isOpen ? '1' : '0');
+            } catch (_) { /* só não lembra o estado */ }
+        };
+        body.classList.toggle('show', open);
+        sync(open);
+        body.addEventListener('show.bs.collapse', () => remember(true));
+        body.addEventListener('hide.bs.collapse', () => remember(false));
+    })();
+
     let pendingDeleteTranscriptionId = null;
     let pendingDeleteTranscriptionTitle = null;
+    let pendingDeleteTranscriptionOptions = {};
 
-    function confirmDeleteTranscription(fileId, title, status) {
+    function confirmDeleteTranscription(fileId, title, status, mediaType) {
         pendingDeleteTranscriptionId = fileId;
         pendingDeleteTranscriptionTitle = title;
-        const isCancel = status === 'started';
+        const isCancel = ACTIVE_TRANSCRIPTION_STATUSES.includes(status);
+        pendingDeleteTranscriptionOptions = { isCancel, mediaType };
         const label = isCancel ? 'Cancelar Transcrição' : 'Excluir Transcrição';
         $('#deleteItemTitle').text(`Transcrição de "${title}"`);
         $('#deleteModalLabel').html(`<i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>${label}`);
+        if (isCancel) {
+            // O modal é compartilhado: os textos padrão voltam ao fechar.
+            $('#deleteModalQuestion').text('Tem certeza que deseja cancelar:');
+            $('#deleteModalHint').text('A mídia sai da fila. Se já existia uma transcrição anterior, ela é mantida.');
+            $('#confirmDeleteLabel').text('Cancelar transcrição');
+            $('#dismissDeleteLabel').text('Voltar');
+        }
         deleteModal.show();
     }
 
-    async function deleteTranscription(fileId) {
+    deleteModalEl.addEventListener('hidden.bs.modal', () => {
+        $('#deleteModalQuestion').text('Tem certeza que deseja excluir:');
+        $('#deleteModalHint').text('Esta ação não pode ser desfeita. O arquivo será removido permanentemente.');
+        $('#confirmDeleteLabel').text('Excluir');
+        $('#dismissDeleteLabel').text('Cancelar');
+    });
+
+    async function deleteTranscription(fileId, { isCancel, mediaType }) {
         if (!authToken) {
             showToast('Não autenticado', 'error');
             return;
         }
 
         try {
-            showLoading('Excluindo transcrição...');
+            showLoading(isCancel ? 'Cancelando transcrição...' : 'Excluindo transcrição...');
 
-            await $.ajax({
-                url: `${API_BASE_URL}/audio/transcription/${fileId}`,
+            const response = await $.ajax({
+                url: transcriptionUrl(fileId, mediaType),
                 method: 'DELETE',
                 headers: getAuthHeaders()
             });
 
             hideLoading();
-            showToast('Transcrição excluída com sucesso!', 'success');
+            // Ao cancelar, o servidor avisa se ela já tinha terminado.
+            showToast(isCancel ? (response?.message || 'Transcrição cancelada') : 'Transcrição excluída com sucesso!', 'success');
+
+            // Sai do acompanhamento: a recarga abaixo não deve anunciar conclusão.
+            transcriptionMutationSeq++;
+            currentTranscriptionMedia
+                .filter(m => m.id === fileId && m.mediaType === mediaType)
+                .forEach(media => {
+                    const key = transcriptionKey(media);
+                    retranscribingKeys.delete(key);
+                    transcriptionBatch?.pending.delete(key);
+                    setTranscriptionStatus(media, 'none');
+                });
 
             // Limpa a visualização se era a transcrição atual
-            if (currentTranscriptionId === fileId) {
+            if (!isCancel && isCurrentTranscription(fileId, mediaType)) {
                 currentTranscription = null;
                 currentTranscriptionId = null;
+                currentTranscriptionType = null;
                 $('#currentTranscriptionTitle').text('Selecione um item para ver a transcrição');
                 $('#transcriptionContent').html(`
                     <div class="yd-empty-state">
@@ -2867,7 +3476,7 @@ $(document).ready(function() {
         } catch (error) {
             hideLoading();
             console.error('Error deleting transcription:', error);
-            const message = error.responseJSON?.detail || 'Erro ao excluir transcrição';
+            const message = apiErrorMessage(error, isCancel ? 'Erro ao cancelar transcrição' : 'Erro ao excluir transcrição');
             showToast(message, 'error');
         }
     }
@@ -4379,7 +4988,7 @@ $(document).ready(function() {
             element.find('.view-transcription-btn').on('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                viewTranscription(item.id, item.title || item.name, item.name);
+                viewTranscription(item.id, item.title || item.name, item.name, item.itemType);
             });
 
             element.find('.move-item-btn').on('click', (e) => {
@@ -4504,7 +5113,7 @@ $(document).ready(function() {
             element.find('.view-transcription-btn').on('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                viewTranscription(item.id, item.title || item.name, item.name);
+                viewTranscription(item.id, item.title || item.name, item.name, item.itemType);
             });
 
             element.find('.move-to-folder-btn').on('click', (e) => {
@@ -5180,10 +5789,13 @@ $(document).ready(function() {
         if ($('#videoCategoryFilter').val()) {
             renderVideoList(currentVideos, $('#searchVideoInput').val() || '');
         }
+        if (transcriptionCategoryFilter) {
+            refreshTranscriptionView({ keepScroll: true });
+        }
     }
 
     function populateCategoryFilters() {
-        ['#audioCategoryFilter', '#videoCategoryFilter'].forEach((selector) => {
+        ['#audioCategoryFilter', '#videoCategoryFilter', '#transcriptionCategoryFilter'].forEach((selector) => {
             const $select = $(selector);
             const previous = $select.val() || '';
             $select.empty()
@@ -5200,10 +5812,13 @@ $(document).ready(function() {
 
     function applyCategoryFilter(mediaType, items, filterValue) {
         if (!filterValue) return items;
-        return (items || []).filter((item) => {
-            const ids = mediaCategoryIds(mediaType, item.id);
-            return filterValue === CATEGORY_FILTER_NONE ? ids.length === 0 : ids.includes(filterValue);
-        });
+        return (items || []).filter((item) => matchesCategoryFilter(mediaType, item.id, filterValue));
+    }
+
+    function matchesCategoryFilter(mediaType, mediaId, filterValue) {
+        if (!filterValue) return true;
+        const ids = mediaCategoryIds(mediaType, mediaId);
+        return filterValue === CATEGORY_FILTER_NONE ? ids.length === 0 : ids.includes(filterValue);
     }
 
     function categoryFilterLabel(filterValue) {
@@ -5975,7 +6590,7 @@ $(document).ready(function() {
         }
         const media = item.media;
         if (item.mode === 'transcription') {
-            viewTranscription(media.id, media.title || media.name, media.name);
+            viewTranscription(media.id, media.title || media.name, media.name, item.media_type);
         } else if (item.media_type === 'video') {
             playFromTranscriptionItem({ ...media, mediaType: 'video' });
         } else {
@@ -6425,77 +7040,59 @@ $(document).ready(function() {
 
     // --- Transcription search ---
     let transcriptionSearchTimeout;
-    let transcriptionSearchAbort = null;
+    let transcriptionSearchAbort = null;  // { term, controller } da busca em voo
 
-    function applyTranscriptionSearch() {
+    function abortTranscriptionContentSearch() {
+        if (transcriptionSearchAbort) {
+            transcriptionSearchAbort.controller.abort();
+            transcriptionSearchAbort = null;
+        }
+    }
+
+    // Busca por conteúdo vai ao servidor só quando o termo muda; trocar filtros
+    // reaproveita o resultado (ou espera o que já está em voo).
+    function applyTranscriptionSearch(options) {
         const term = lastTranscriptionSearchTerm.trim();
-        if (!term) {
-            renderTranscriptionMediaList(currentTranscriptionMedia);
-            return;
+        if (transcriptionSearchMode === 'content' && term.length >= 2) {
+            const current = transcriptionContentResult;
+            if (current?.term !== term || current.stale) runTranscriptionContentSearch(term);
+        } else {
+            abortTranscriptionContentSearch();
         }
-        if (transcriptionSearchMode === 'title') {
-            const lower = term.toLowerCase();
-            const filtered = currentTranscriptionMedia.filter(m =>
-                ((m.title || '').toLowerCase().includes(lower)) ||
-                ((m.name || '').toLowerCase().includes(lower))
-            );
-            renderTranscriptionMediaList(filtered, term);
-            return;
-        }
-        // Modo conteúdo: hit backend
-        if (term.length < 2) {
-            renderTranscriptionMediaList(currentTranscriptionMedia, term);
-            return;
-        }
-        runTranscriptionContentSearch(term);
+        refreshTranscriptionView(options);
     }
 
     function runTranscriptionContentSearch(term) {
-        if (transcriptionSearchAbort) {
-            transcriptionSearchAbort.abort();
-        }
-        const controller = new AbortController();
-        transcriptionSearchAbort = controller;
-        const url = `${API_BASE_URL}/transcription/search?q=${encodeURIComponent(term)}`;
-        $('#transcriptionMediaList').html(`
-            <div class="yd-empty-state">
-                <div class="spinner-border text-danger mb-3" role="status"><span class="visually-hidden">Buscando...</span></div>
-                <p class="mb-0">Buscando "${escapeHtml(term)}" nas transcrições...</p>
-            </div>
-        `);
-        fetch(url, {
+        abortTranscriptionContentSearch();
+        const search = { term, controller: new AbortController() };
+        transcriptionSearchAbort = search;
+        // Só a busca mais recente pode publicar resultado; os filtros são lidos
+        // na hora de desenhar, então valem os que estiverem ativos na chegada.
+        const isStale = () => transcriptionSearchAbort !== search;
+        const publish = (rows) => {
+            transcriptionSearchAbort = null;
+            const snippets = new Map();
+            rows.forEach(r => {
+                if (!r || !r.file_id || !r.media_type) return;
+                // Chave (file_id, media_type): áudio e vídeo podem ter o mesmo id.
+                snippets.set(`${r.file_id}|${r.media_type}`, { snippet: r.snippet, match_count: r.match_count });
+            });
+            const isRefresh = transcriptionContentResult?.term === term;
+            transcriptionContentResult = { term, snippets };
+            refreshTranscriptionView({ rebuildRows: true, keepScroll: isRefresh });
+        };
+        fetch(`${API_BASE_URL}/transcription/search?q=${encodeURIComponent(term)}`, {
             headers: getAuthHeaders(),
-            signal: controller.signal
+            signal: search.controller.signal
         })
             .then(r => {
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
                 return r.json();
             })
             .then(data => {
+                if (isStale()) return;
                 const rows = Array.isArray(data?.results) ? data.results : [];
-                // Chave composta por (file_id, media_type): áudio e vídeo
-                // do mesmo external_id seriam colidir em uma única chave.
-                const keyOf = (id, type) => `${id}|${type}`;
-                const matchKeys = new Set(
-                    rows.filter(r => r && r.file_id && r.media_type)
-                        .map(r => keyOf(r.file_id, r.media_type))
-                );
-                const snippets = {};
-                rows.forEach(r => {
-                    if (!r || !r.file_id || !r.media_type) return;
-                    snippets[keyOf(r.file_id, r.media_type)] = {
-                        snippet: r.snippet,
-                        match_count: r.match_count,
-                    };
-                });
-                const filtered = currentTranscriptionMedia.filter(
-                    m => matchKeys.has(keyOf(m.id, m.mediaType))
-                );
-                filtered.sort((a, b) =>
-                    (snippets[keyOf(b.id, b.mediaType)]?.match_count || 0)
-                    - (snippets[keyOf(a.id, a.mediaType)]?.match_count || 0)
-                );
-                renderTranscriptionMediaList(filtered, term, snippets, true);
+                publish(rows);
                 if (data?.truncated) {
                     showToast(
                         `Mostrando os primeiros ${rows.length} de ${data.total_matches} resultados`,
@@ -6504,37 +7101,43 @@ $(document).ready(function() {
                 }
             })
             .catch(err => {
-                if (err.name === 'AbortError') return;
+                if (err.name === 'AbortError' || isStale()) return;
                 console.error('Erro na busca de conteúdo:', err);
                 showToast('Erro na busca de conteúdo das transcrições', 'error');
-                renderTranscriptionMediaList([], term);
+                publish([]);
             });
     }
 
     $('#searchTranscriptionInput').on('input', function() {
         clearTimeout(transcriptionSearchTimeout);
-        lastTranscriptionSearchTerm = $(this).val();
+        abortTranscriptionContentSearch();
+        const term = $(this).val();
         syncClearButton(this);
         const delay = transcriptionSearchMode === 'content' ? 400 : 200;
-        transcriptionSearchTimeout = setTimeout(applyTranscriptionSearch, delay);
+        transcriptionSearchTimeout = setTimeout(() => {
+            lastTranscriptionSearchTerm = term;
+            applyTranscriptionSearch();
+        }, delay);
     });
 
     $('input[name="searchTranscriptionMode"]').on('change', function() {
+        clearTimeout(transcriptionSearchTimeout);
+        lastTranscriptionSearchTerm = $('#searchTranscriptionInput').val();
         transcriptionSearchMode = $(this).val();
-        // Cancela qualquer fetch de conteúdo em voo antes de aplicar o novo modo
-        // — evita que uma resposta tardia sobrescreva a renderização do modo título.
-        if (transcriptionSearchAbort) {
-            transcriptionSearchAbort.abort();
-            transcriptionSearchAbort = null;
-        }
-        applyTranscriptionSearch();
+        applyTranscriptionSearch({ rebuildRows: true });
     });
 
     $('input[name="transcribedFilter"]').on('change', function() {
         transcribedFilter = $(this).val();
-        applyTranscriptionSearch();
-        // O poller só enxerga linhas visíveis: religa se itens ativos reapareceram.
-        startTranscriptionStatusPoller();
+        refreshTranscriptionView();
+    });
+    $('input[name="transcriptionTypeFilter"]').on('change', function() {
+        transcriptionTypeFilter = $(this).val();
+        refreshTranscriptionView();
+    });
+    $('#transcriptionCategoryFilter').on('change', function() {
+        transcriptionCategoryFilter = $(this).val() || '';
+        refreshTranscriptionView();
     });
 
     // Botões de limpar (×) compartilhados nos inputs de busca
@@ -6780,7 +7383,13 @@ $(document).ready(function() {
     $('#downloadTranscriptionBtn').on('click', downloadTranscription);
     $('#deleteTranscriptionBtn').on('click', () => {
         if (currentTranscriptionId) {
-            confirmDeleteTranscription(currentTranscriptionId, $('#currentTranscriptionTitle').text());
+            const media = currentTranscriptionMedia.find(m => isCurrentTranscription(m.id, m.mediaType));
+            confirmDeleteTranscription(
+                currentTranscriptionId,
+                $('#currentTranscriptionTitle').text(),
+                media?.transcription_status,
+                currentTranscriptionType
+            );
         }
     });
     $('#modalCopyTranscriptionBtn').on('click', copyTranscription);

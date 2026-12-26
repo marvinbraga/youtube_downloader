@@ -21,6 +21,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import app.uwtv.main as main
+from app.services.transcription.errors import INTERRUPTED_MESSAGE
 from app.uwtv.main import EnqueueOutcome
 
 
@@ -104,8 +105,12 @@ def test_enqueue_queued_with_force_submits():
 def test_recover_marks_started_error_and_resubmits_queued():
     # One audio orphan in "started" (in-flight when the process died) and one
     # video orphan in "queued" (never started; only lost the in-memory queue).
-    audio_obj = MagicMock(id="audio-1", transcription_status="started")
-    video_obj = MagicMock(id="video-1", transcription_status="queued")
+    audio_obj = MagicMock(
+        id="audio-1", transcription_status="started", transcription_path=""
+    )
+    video_obj = MagicMock(
+        id="video-1", transcription_status="queued", transcription_path=None
+    )
 
     audio_repo = MagicMock()
     audio_repo.get_by_transcription_status = AsyncMock(return_value=[audio_obj])
@@ -125,7 +130,9 @@ def test_recover_marks_started_error_and_resubmits_queued():
 
     calls = []
 
-    async def fake_enqueue(file_id, *, provider, language, is_video, force):
+    async def fake_enqueue(
+        file_id, *, provider, language, is_video, force, defer_download
+    ):
         calls.append((file_id, is_video, force))
         return main.EnqueueResult(EnqueueOutcome.SUBMITTED)
 
@@ -151,7 +158,7 @@ def test_recover_marks_started_error_and_resubmits_queued():
     # Recovered count is items actually re-submitted (queued video only).
     assert recovered == 1
     # The "started" audio was marked failed, not reset to queued.
-    audio_update.assert_awaited_once_with("audio-1", "error")
+    audio_update.assert_awaited_once_with("audio-1", "error", error=INTERRUPTED_MESSAGE)
     # The already-"queued" video was NOT reset to error (nor to queued).
     video_update.assert_not_awaited()
     # Only the queued video is re-enqueued with force=True.
@@ -165,8 +172,8 @@ def test_recover_marks_started_error_and_resubmits_queued():
 
 
 def test_recover_isolates_per_item_failure():
-    a1 = MagicMock(id="audio-1", transcription_status="queued")
-    a2 = MagicMock(id="audio-2", transcription_status="queued")
+    a1 = MagicMock(id="audio-1", transcription_status="queued", transcription_path="")
+    a2 = MagicMock(id="audio-2", transcription_status="queued", transcription_path="")
 
     audio_repo = MagicMock()
     audio_repo.get_by_transcription_status = AsyncMock(return_value=[a1, a2])
@@ -180,7 +187,9 @@ def test_recover_isolates_per_item_failure():
         async def __aexit__(self, *a):
             return False
 
-    async def fake_enqueue(file_id, *, provider, language, is_video, force):
+    async def fake_enqueue(
+        file_id, *, provider, language, is_video, force, defer_download
+    ):
         if file_id == "audio-1":
             raise RuntimeError("boom")
         return main.EnqueueResult(EnqueueOutcome.SUBMITTED)

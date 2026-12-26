@@ -39,6 +39,8 @@ FastAPI service for downloading and streaming video/audio from YouTube and Insta
 [![Code style: ruff](https://img.shields.io/badge/code_style-ruff-D7FF64.svg?style=for-the-badge&logo=ruff&logoColor=black)](https://github.com/astral-sh/ruff)
 [![pre-commit](https://img.shields.io/badge/pre--commit-FAB040.svg?style=for-the-badge&logo=precommit&logoColor=white)](https://pre-commit.com/)
 
+> 📖 Manual do usuário, em português e com telas: [docs/MANUAL.md](docs/MANUAL.md)
+
 ## Features
 
 - Video and audio downloads from YouTube and Instagram via yt-dlp

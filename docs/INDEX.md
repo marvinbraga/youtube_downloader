@@ -10,6 +10,7 @@ YouTube Downloader is a FastAPI-based service for downloading and streaming YouT
 
 | Document | Description |
 |----------|-------------|
+| [User manual (pt-BR)](./MANUAL.md) | Illustrated guide to using and operating the system |
 | [Architecture](./ARCHITECTURE.md) | System architecture and component overview |
 | [API Reference](./API.md) | Complete API endpoint documentation |
 | [Database](./DATABASE.md) | Database models and repositories |

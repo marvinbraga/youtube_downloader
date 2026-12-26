@@ -22,9 +22,11 @@ $(document).ready(function() {
     let activeDownloads = new Map();
     let currentTranscription = null;
     let currentTranscriptionId = null;
+    let currentTranscriptionFileName = '';
     let currentTranscriptionMedia = [];
     let transcriptionSearchMode = 'title';
     let lastTranscriptionSearchTerm = '';
+    let transcribedFilter = 'all'; // 'all' | 'yes' | 'no'
 
     // Folder state
     let currentFolders = [];
@@ -2330,11 +2332,31 @@ $(document).ready(function() {
         }
     }
 
+    // Filtro "Transcrito": Sim = concluída; Não = todo o resto (inclui na fila,
+    // em andamento e com erro).
+    function matchesTranscribedFilter(media) {
+        if (transcribedFilter === 'all') return true;
+        return (media.transcription_status === 'ended') === (transcribedFilter === 'yes');
+    }
+
     function renderTranscriptionMediaList(mediaList, searchTerm = '', snippetsByFileId = null, useCompositeKey = false) {
         const container = $('#transcriptionMediaList');
         container.empty();
 
+        const hasMediaBeforeFilter = mediaList.length > 0;
+        mediaList = mediaList.filter(matchesTranscribedFilter);
+
         if (mediaList.length === 0) {
+            if (hasMediaBeforeFilter) {
+                container.html(`
+                    <div class="yd-empty-state">
+                        <i class="bi bi-funnel yd-empty-state__icon"></i>
+                        <p class="yd-empty-state__title">Nenhuma mídia ${transcribedFilter === 'yes' ? 'transcrita' : 'não transcrita'}${searchTerm ? ` para "${escapeHtml(searchTerm)}"` : ''}</p>
+                        <p class="yd-empty-state__desc">Altere o filtro "Transcrito" para ver as demais mídias.</p>
+                    </div>
+                `);
+                return;
+            }
             if (searchTerm) {
                 container.html(`
                     <div class="yd-empty-state">
@@ -2430,7 +2452,7 @@ $(document).ready(function() {
             item.find('.view-transcription-btn').on('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                viewTranscription(media.id, media.title || media.name);
+                viewTranscription(media.id, media.title || media.name, media.name);
             });
 
             item.find('.delete-transcription-btn').on('click', (e) => {
@@ -2513,7 +2535,10 @@ $(document).ready(function() {
             } else if (response.message && response.message.includes('já existe')) {
                 $btn.prop('disabled', false);
                 showToast('Transcrição já existe para este arquivo.', 'info');
-                viewTranscription(fileId);
+                const media = currentTranscriptionMedia.find(
+                    m => String(m.id) === String(fileId) && m.mediaType === mediaType
+                );
+                viewTranscription(fileId, media?.title || media?.name, media?.name);
             } else {
                 showToast(response.message || 'Adicionado à fila', 'info');
             }
@@ -2622,6 +2647,8 @@ $(document).ready(function() {
                 statusByKey[`${v.id}|video`] = v.transcription_status;
             });
 
+            let hasNewlyEnded = false;
+
             // Patcha cada linha já renderizada cujo status mudou.
             $('#transcriptionMediaList .yd-media-item[data-id]').each(function () {
                 const $row = $(this);
@@ -2651,11 +2678,17 @@ $(document).ready(function() {
                         patchTranscriptionRow($row, newStatus);
                         updateCachedTranscriptionStatus(id, mediaType, newStatus);
                         if (newStatus === 'ended') {
+                            hasNewlyEnded = true;
                             showToast('Transcrição concluída!', 'success');
                         }
                     }
                 }
             });
+
+            // Item recém-concluído não pertence mais ao filtro "Não".
+            if (hasNewlyEnded && transcribedFilter === 'no') {
+                applyTranscriptionSearch();
+            }
 
             // Se nada mais estiver ativo, encerra o ciclo.
             if (!hasActiveTranscriptionRows()) {
@@ -2684,7 +2717,7 @@ $(document).ready(function() {
         }
     }
 
-    async function viewTranscription(fileId, title = '') {
+    async function viewTranscription(fileId, title = '', fileName = '') {
         if (!authToken) {
             showToast('Não autenticado', 'error');
             return;
@@ -2704,6 +2737,7 @@ $(document).ready(function() {
             const text = await response.text();
             currentTranscription = text;
             currentTranscriptionId = fileId;
+            currentTranscriptionFileName = fileName || title;
 
             hideLoading();
 
@@ -2746,6 +2780,18 @@ $(document).ready(function() {
         });
     }
 
+    // "Áudio: Exemplo — Parte 1.m4a" -> "audio-exemplo-parte-1"
+    function slugifyFileName(fileName) {
+        return String(fileName || '')
+            .replace(/\.(m4a|mp3|mp4|webm|mkv|mov|opus|ogg|wav|aac|flac|md)$/i, '')
+            .normalize('NFKD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .normalize('NFC')
+            .toLowerCase()
+            .replace(/[^\p{L}\p{N}]+/gu, '-')
+            .replace(/^-+|-+$/g, '');
+    }
+
     function downloadTranscription() {
         if (!currentTranscription) {
             showToast('Nenhuma transcrição para baixar', 'warning');
@@ -2756,7 +2802,9 @@ $(document).ready(function() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `transcription_${currentTranscriptionId || 'unknown'}.md`;
+        const slug = slugifyFileName(currentTranscriptionFileName)
+            || `transcription_${currentTranscriptionId || 'unknown'}`;
+        a.download = `${slug}.md`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -4331,7 +4379,7 @@ $(document).ready(function() {
             element.find('.view-transcription-btn').on('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                viewTranscription(item.id, item.title || item.name);
+                viewTranscription(item.id, item.title || item.name, item.name);
             });
 
             element.find('.move-item-btn').on('click', (e) => {
@@ -4456,7 +4504,7 @@ $(document).ready(function() {
             element.find('.view-transcription-btn').on('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                viewTranscription(item.id, item.title || item.name);
+                viewTranscription(item.id, item.title || item.name, item.name);
             });
 
             element.find('.move-to-folder-btn').on('click', (e) => {
@@ -5927,7 +5975,7 @@ $(document).ready(function() {
         }
         const media = item.media;
         if (item.mode === 'transcription') {
-            viewTranscription(media.id, media.title || media.name);
+            viewTranscription(media.id, media.title || media.name, media.name);
         } else if (item.media_type === 'video') {
             playFromTranscriptionItem({ ...media, mediaType: 'video' });
         } else {
@@ -6480,6 +6528,13 @@ $(document).ready(function() {
             transcriptionSearchAbort = null;
         }
         applyTranscriptionSearch();
+    });
+
+    $('input[name="transcribedFilter"]').on('change', function() {
+        transcribedFilter = $(this).val();
+        applyTranscriptionSearch();
+        // O poller só enxerga linhas visíveis: religa se itens ativos reapareceram.
+        startTranscriptionStatusPoller();
     });
 
     // Botões de limpar (×) compartilhados nos inputs de busca

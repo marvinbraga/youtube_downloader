@@ -462,7 +462,7 @@ Main features:
 - **Play counts**: each playback is registered; lists can be sorted by most played, and a "most played" view lists the top audios and videos.
 - **Categories**: create, rename, recolor and delete categories, tag audios and videos, filter the audio and video lists by category, and see a category summary on folders, albums and collections.
 - **Study trails**: create trails, add a media or its transcription from the media lists, reorder items, add notes, mark items as done and follow the trail's progress.
-- **Transcription search** across all transcribed media.
+- **Transcription search** across all transcribed media, with a "Transcrito" filter (Todos/Sim/Não). Downloaded transcriptions are named after the slug of the media file name.
 
 ## Adding a New Source Platform
 
